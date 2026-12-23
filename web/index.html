@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  {{if .RefreshSeconds}}<meta http-equiv="refresh" content="{{.RefreshSeconds}}">{{end}}
+  <title>vibe-usage</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>vibe-usage</h1>
+    <p class="meta">Generated {{.GeneratedAt}} &middot; {{.VibeHome}}{{if .Scope}} &middot; {{.Scope}}{{end}}</p>
+  </header>
+  <main>
+    {{if .Error}}
+    <section class="error" role="alert"><strong>Error:</strong> {{.Error}}</section>
+    {{end}}
+    <form class="filters" method="get" action="/">
+      <label>Session
+        <input type="search" name="session" value="{{.Filters.Session}}" placeholder="ID or prefix">
+      </label>
+      <label>Project
+        <input type="search" name="project" value="{{.Filters.Project}}" placeholder="/home/you/app">
+      </label>
+      <label>Period
+        <select name="period">
+          <option value=""{{if eq .Filters.Period ""}} selected{{end}}>All time</option>
+          <option value="today"{{if eq .Filters.Period "today"}} selected{{end}}>Today</option>
+          <option value="week"{{if eq .Filters.Period "week"}} selected{{end}}>Last 7 days</option>
+        </select>
+      </label>
+      <label>Group by
+        <select name="group">
+          <option value=""{{if eq .Filters.Group ""}} selected{{end}}>Sessions</option>
+          <option value="model"{{if eq .Filters.Group "model"}} selected{{end}}>Model</option>
+          <option value="project"{{if eq .Filters.Group "project"}} selected{{end}}>Project</option>
+          <option value="day"{{if eq .Filters.Group "day"}} selected{{end}}>Day</option>
+        </select>
+      </label>
+      <label>Top
+        <input type="number" name="top" min="0" value="{{.Filters.Top}}">
+      </label>
+      <label>Refresh
+        <select name="refresh">
+          <option value="0"{{if eq .Filters.Refresh "0"}} selected{{end}}>Off</option>
+          <option value="15"{{if eq .Filters.Refresh "15"}} selected{{end}}>15s</option>
+          <option value="30"{{if eq .Filters.Refresh "30"}} selected{{end}}>30s</option>
+          <option value="60"{{if eq .Filters.Refresh "60"}} selected{{end}}>60s</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" name="roots" value="1"{{if .Filters.Roots}} checked{{end}}> Roots only</label>
+      <label class="check"><input type="checkbox" name="archived" value="1"{{if .Filters.Archived}} checked{{end}}> Archived</label>
+      <button type="submit">Apply</button>
+      <a href="/" class="reset">Reset</a>
+    </form>
+    {{if not .Error}}
+      {{if .Cards}}
+      <section class="cards" aria-label="Summary">
+        {{range .Cards}}
+        <div class="card">
+          <span class="label">{{.Label}}</span>
+          <span class="value">{{.Value}}</span>
+          {{if .Sub}}<span class="sub">{{.Sub}}</span>{{end}}
+        </div>
+        {{end}}
+      </section>
+      {{end}}
+      {{if .Warnings}}
+      <section class="warnings" aria-label="Warnings">
+        <strong>Warnings</strong>
+        <ul>{{range .Warnings}}<li>{{.}}</li>{{end}}</ul>
+      </section>
+      {{end}}
+      {{if .Grouping}}
+        {{if .Groups}}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{{.GroupLabel}}</th>
+                <th scope="col" class="num">Sessions</th>
+                <th scope="col" class="num">Input</th>
+                <th scope="col" class="num">Output</th>
+                <th scope="col" class="num">Total</th>
+                <th scope="col" class="num">Share</th>
+                {{if .CostEnabled}}<th scope="col" class="num">Cost</th>{{end}}
+              </tr>
+            </thead>
+            <tbody>
+              {{range .Groups}}
+              <tr>
+                <td>{{.Key}}</td>
+                <td class="num">{{.Sessions}}</td>
+                <td class="num">{{.Input}}</td>
+                <td class="num">{{.Output}}</td>
+                <td class="num bar-cell"><span class="bar" style="{{.BarStyle}}" aria-hidden="true"></span><span class="bar-label">{{.Total}}</span></td>
+                <td class="num">{{.Share}}</td>
+                {{if $.CostEnabled}}<td class="num">{{.Cost}}</td>{{end}}
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        {{else}}
+        <p class="empty">No sessions match the current filters.</p>
+        {{end}}
+      {{else}}
+        {{if .Sessions}}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Session</th>
+                <th scope="col">Title</th>
+                <th scope="col">Status</th>
+                <th scope="col">Model</th>
+                <th scope="col">Project</th>
+                <th scope="col" class="num">Context</th>
+                <th scope="col" class="num">Input</th>
+                <th scope="col" class="num">Output</th>
+                <th scope="col" class="num">Total</th>
+                <th scope="col" class="num">Share</th>
+                {{if .CostEnabled}}<th scope="col" class="num">Cost</th>{{end}}
+              </tr>
+            </thead>
+            <tbody>
+              {{range .Sessions}}
+              <tr>
+                <td><code title="{{.ID}}">{{.IDShort}}</code></td>
+                <td>{{.Title}}</td>
+                <td>{{.Status}}</td>
+                <td>{{.Model}}</td>
+                <td title="{{.Project}}">{{.ProjectShort}}</td>
+                <td class="num">{{.Context}}</td>
+                <td class="num">{{.Input}}</td>
+                <td class="num">{{.Output}}</td>
+                <td class="num bar-cell"><span class="bar" style="{{.BarStyle}}" aria-hidden="true"></span><span class="bar-label">{{.Total}}</span></td>
+                <td class="num">{{.Share}}</td>
+                {{if $.CostEnabled}}<td class="num">{{.Cost}}</td>{{end}}
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        {{else}}
+        <p class="empty">No sessions match the current filters.</p>
+        {{end}}
+      {{end}}
+    {{end}}
+  </main>
+  <footer>
+    <p>vibe-usage web UI &middot; server-rendered by Go, no JavaScript &middot; light/dark theme follows your OS setting</p>
+  </footer>
+</div>
+</body>
+</html>

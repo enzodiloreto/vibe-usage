@@ -1,0 +1,363 @@
+/* vibe-usage web UI — hand-written CSS, no frameworks, no JavaScript.
+   Theming follows the OS light/dark setting: color-scheme on :root adapts
+   native controls, light-dark() picks token values, and a
+   prefers-color-scheme media query provides the fallback for older browsers. */
+
+:root {
+  color-scheme: light dark;
+  accent-color: var(--accent);
+
+  /* Raw palette, kept separate so tokens can combine them. */
+  --bg-light: #f4f5f7;
+  --bg-dark: #14161a;
+  --surface-light: #ffffff;
+  --surface-dark: #1d2026;
+  --hover-light: #eef0f3;
+  --hover-dark: #262b33;
+  --text-light: #1c1e21;
+  --text-dark: #e8eaed;
+  --muted-light: #5f6368;
+  --muted-dark: #9aa0a6;
+  --border-light: #d7dae0;      /* decorative separators */
+  --border-dark: #3a3f47;
+  --input-border-light: #7d838a; /* 3:1+ against the surface (WCAG 1.4.11) */
+  --input-border-dark: #67707c;
+  --accent-light: #3b5bdb;
+  --accent-dark: #91a7ff;
+  --on-accent-light: #ffffff;
+  --on-accent-dark: #10131a;
+  --bar-light: #dbe4ff;
+  --bar-dark: #2b3a67;
+  --code-bg-light: #eceef1;
+  --code-bg-dark: #2a2f37;
+  --warning-bg-light: #fff4e0;
+  --warning-bg-dark: #3a2f14;
+  --warning-border-light: #b07d2a;
+  --warning-border-dark: #a8842c;
+  --error-bg-light: #fdecec;
+  --error-bg-dark: #3d1d1f;
+  --error-border-light: #c53b3b;
+  --error-border-dark: #a94442;
+
+  /* Semantic tokens: light defaults first (fallback for old browsers). */
+  --bg: var(--bg-light);
+  --surface: var(--surface-light);
+  --hover: var(--hover-light);
+  --text: var(--text-light);
+  --muted: var(--muted-light);
+  --border: var(--border-light);
+  --input-border: var(--input-border-light);
+  --accent: var(--accent-light);
+  --on-accent: var(--on-accent-light);
+  --bar: var(--bar-light);
+  --code-bg: var(--code-bg-light);
+  --warning-bg: var(--warning-bg-light);
+  --warning-border: var(--warning-border-light);
+  --error-bg: var(--error-bg-light);
+  --error-border: var(--error-border-light);
+}
+
+/* Fallback for browsers without light-dark() support. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: var(--bg-dark);
+    --surface: var(--surface-dark);
+    --hover: var(--hover-dark);
+    --text: var(--text-dark);
+    --muted: var(--muted-dark);
+    --border: var(--border-dark);
+    --input-border: var(--input-border-dark);
+    --accent: var(--accent-dark);
+    --on-accent: var(--on-accent-dark);
+    --bar: var(--bar-dark);
+    --code-bg: var(--code-bg-dark);
+    --warning-bg: var(--warning-bg-dark);
+    --warning-border: var(--warning-border-dark);
+    --error-bg: var(--error-bg-dark);
+    --error-border: var(--error-border-dark);
+  }
+}
+
+/* Upgrade to light-dark() where supported (Baseline since 2024-05). */
+@supports (color: light-dark(#fff, #000)) {
+  :root {
+    --bg: light-dark(var(--bg-light), var(--bg-dark));
+    --surface: light-dark(var(--surface-light), var(--surface-dark));
+    --hover: light-dark(var(--hover-light), var(--hover-dark));
+    --text: light-dark(var(--text-light), var(--text-dark));
+    --muted: light-dark(var(--muted-light), var(--muted-dark));
+    --border: light-dark(var(--border-light), var(--border-dark));
+    --input-border: light-dark(var(--input-border-light), var(--input-border-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --on-accent: light-dark(var(--on-accent-light), var(--on-accent-dark));
+    --bar: light-dark(var(--bar-light), var(--bar-dark));
+    --code-bg: light-dark(var(--code-bg-light), var(--code-bg-dark));
+    --warning-bg: light-dark(var(--warning-bg-light), var(--warning-bg-dark));
+    --warning-border: light-dark(var(--warning-border-light), var(--warning-border-dark));
+    --error-bg: light-dark(var(--error-bg-light), var(--error-bg-dark));
+    --error-border: light-dark(var(--error-border-light), var(--error-border-dark));
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.container {
+  max-width: 1200px;
+  margin-inline: auto;
+  padding: 1.5rem clamp(1rem, 4vw, 2rem);
+}
+
+h1 {
+  font-size: clamp(1.5rem, 1.2rem + 1.5vw, 2rem);
+  margin: 0 0 0.25rem;
+}
+
+.meta {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin: 0 0 1.25rem;
+}
+
+a {
+  color: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Summary cards */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+  margin-block-end: 1rem;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 1rem;
+}
+
+.card .label {
+  color: var(--muted);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.card .value {
+  font-size: 1.35rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.card .sub {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+/* Filter form: native controls, themed via color-scheme. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: end;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 1rem;
+  margin-block-end: 1rem;
+}
+
+.filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.filters label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text);
+  font-size: 0.85rem;
+  padding-block-end: 0.35rem;
+}
+
+input,
+select,
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+}
+
+input[type="number"] {
+  width: 4.5rem;
+}
+
+input[type="search"] {
+  min-width: 10rem;
+}
+
+button {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+  cursor: pointer;
+  padding-inline: 1rem;
+  font-weight: 600;
+}
+
+button:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.reset {
+  font-size: 0.85rem;
+  padding-block-end: 0.4rem;
+}
+
+/* Warnings and errors: never color alone — both carry a text heading. */
+.warnings,
+.error {
+  border: 1px solid;
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  margin-block-end: 1rem;
+}
+
+.warnings {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+}
+
+.error {
+  background: var(--error-bg);
+  border-color: var(--error-border);
+}
+
+.warnings ul {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.25rem;
+}
+
+/* Data table */
+.table-wrap {
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.9rem;
+}
+
+th,
+td {
+  padding: 0.45rem 0.75rem;
+  text-align: start;
+  white-space: nowrap;
+}
+
+thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border-block-end: 1px solid var(--border);
+}
+
+tbody tr:not(:last-child) td {
+  border-block-end: 1px solid var(--border);
+}
+
+tbody tr:hover {
+  background: var(--hover);
+}
+
+.num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  background: var(--code-bg);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+
+/* CSS bar chart in the Total column. Decorative only: the number and the
+   Share column carry the same information as text. */
+.bar-cell {
+  position: relative;
+}
+
+.bar {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  background: var(--bar);
+  border-radius: 3px;
+}
+
+.bar-label {
+  position: relative;
+}
+
+.empty {
+  padding: 2rem;
+  text-align: center;
+  color: var(--muted);
+}
+
+footer {
+  color: var(--muted);
+  font-size: 0.8rem;
+  margin-block-start: 2rem;
+}
+
+@media (max-width: 640px) {
+  .cards {
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  }
+
+  .filters {
+    align-items: stretch;
+  }
+}
+
+/* Forced colors mode strips backgrounds; the bars are decorative, so hide
+   them rather than let them convey information through color alone. */
+@media (forced-colors: active) {
+  .bar {
+    display: none;
+  }
+}

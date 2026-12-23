@@ -36,6 +36,7 @@ vibe-usage --json           # machine-readable output
 vibe-usage --watch          # refresh every 5s; clears the screen on a TTY
 vibe-usage --strict         # exit non-zero on any session-file warning
 vibe-usage --completions bash   # shell completion script
+vibe-usage --serve          # web dashboard on http://127.0.0.1:8080
 ```
 
 Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
@@ -65,6 +66,8 @@ Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
 | `--breakdown` | Print the context breakdown (system/tools/skills/conversation) after the report |
 | `--strict` | Exit non-zero if any session file produces warnings |
 | `--completions SHELL` | Print a completion script for `bash`, `zsh`, or `fish` and exit |
+| `--serve` | Serve the web dashboard over HTTP instead of printing a report |
+| `--addr ADDR` | Listen address for `--serve` (default `127.0.0.1:8080`) |
 | `--version` | Print version and exit |
 
 The human report shows per-session `CONTEXT` (current context window) and
@@ -102,6 +105,34 @@ Notes:
   mode every tick becomes the next baseline.
 - `--delta` composes with the other filters (`--project`, `--today`,
   `--by-model`, `--cost`, ...), so a delta report can be grouped and priced.
+
+## Web UI
+
+`vibe-usage --serve` starts a local web dashboard (default
+<http://127.0.0.1:8080>, override with `--addr`):
+
+```sh
+vibe-usage --serve
+vibe-usage --serve --addr 127.0.0.1:9000 --cost
+```
+
+The dashboard is server-rendered with Go's `html/template` and hand-written
+CSS — **no JavaScript, no Node, no external dependencies**. The template and
+stylesheet are embedded in the binary via `go:embed`. It offers:
+
+- summary cards (sessions, tokens, cache hit rate, context, cost with `--cost`)
+- a filter form (GET, no JS): session prefix, project, period, grouping,
+  top N, roots-only, archived
+- CSS bar charts in the Total column (decorative; the numbers are also text)
+- light/dark themes that follow the OS setting, via `color-scheme`,
+  `light-dark()`, and a `prefers-color-scheme` fallback — no theme toggle,
+  no flash of un-themed content
+- optional auto-refresh through the Refresh select (a `<meta refresh>` tag,
+  still no JS)
+
+It binds to localhost by default and has **no authentication** — do not
+expose it to untrusted networks. In serve mode only `--vibe-home`, `--cost`,
+`--prices`, and `--addr` apply; the report-output flags are ignored.
 
 ## Cost estimation
 

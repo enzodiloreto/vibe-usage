@@ -49,6 +49,8 @@ type cliOptions struct {
 	breakdown       bool
 	strict          bool
 	completions     string
+	serve           bool
+	addr            string
 	clearScreen     bool
 }
 
@@ -85,6 +87,13 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		if err := writeCompletions(stdout, opts.completions, flags); err != nil {
 			fmt.Fprintln(stderr, "vibe-usage:", err)
 			return 2
+		}
+		return 0
+	}
+	if opts.serve {
+		if err := runServer(opts, stderr); err != nil {
+			fmt.Fprintln(stderr, "vibe-usage:", err)
+			return 1
 		}
 		return 0
 	}
@@ -148,6 +157,8 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.breakdown, "breakdown", false, "print the context breakdown (system/tools/skills/conversation) after the report")
 	flags.BoolVar(&opts.strict, "strict", false, "exit non-zero if any session file produces warnings")
 	flags.StringVar(&opts.completions, "completions", "", "print a shell completion script (bash, zsh, or fish) and exit")
+	flags.BoolVar(&opts.serve, "serve", false, "serve the web UI over HTTP instead of printing a report")
+	flags.StringVar(&opts.addr, "addr", "127.0.0.1:8080", "listen address for --serve")
 }
 
 func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
@@ -249,6 +260,10 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 			fmt.Fprintf(stderr, "vibe-usage: unsupported shell %q: want bash, zsh, or fish\n", opts.completions)
 			return opts, fmt.Errorf("unsupported shell %q", opts.completions)
 		}
+	}
+	if opts.serve && opts.addr == "" {
+		fmt.Fprintln(stderr, "vibe-usage: --addr must not be empty with --serve")
+		return opts, errors.New("empty listen address")
 	}
 
 	flags.Visit(func(f *flag.Flag) {
@@ -457,34 +472,9 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 }
 
 func printHuman(w io.Writer, report Report, showBreakdown bool) error {
-	var scopeParts []string
-	switch {
-	case report.Scope.Session != "":
-		scopeParts = append(scopeParts, "session "+report.Scope.Session)
-	case report.Scope.RootsOnly:
-		scopeParts = append(scopeParts, "root sessions only")
-	default:
-		scopeParts = append(scopeParts, "all sessions")
-	}
-	if report.Scope.Project != "" {
-		scopeParts = append(scopeParts, "project "+report.Scope.Project)
-	}
-	if report.Scope.Since != nil {
-		scopeParts = append(scopeParts, "active since "+report.Scope.Since.Local().Format("2006-01-02 15:04"))
-	}
-	if report.Scope.DeltaSince != nil {
-		scopeParts = append(scopeParts, "delta since "+report.Scope.DeltaSince.Local().Format("2006-01-02 15:04:05"))
-	}
-	if report.Scope.GroupBy != "" {
-		scopeParts = append(scopeParts, "grouped by "+report.Scope.GroupBy)
-	}
-	if report.Scope.IncludeArchived {
-		scopeParts = append(scopeParts, "including archived")
-	}
-
 	fmt.Fprintf(w, "Generated at: %s\n", report.GeneratedAt.Format(time.RFC3339))
 	fmt.Fprintf(w, "Vibe home: %s\n", report.VibeHome)
-	fmt.Fprintf(w, "Scope: %s\n", strings.Join(scopeParts, ", "))
+	fmt.Fprintf(w, "Scope: %s\n", strings.Join(buildScopeParts(report), ", "))
 	fmt.Fprintf(w, "Sessions: %d (%d root, %d subagent)\n", report.Summary.Sessions, report.Summary.RootSessions, report.Summary.ChildSessions)
 	fmt.Fprintf(w, "Input tokens: %s\n", formatInt(report.Summary.InputTokens))
 	fmt.Fprintf(w, "Output tokens: %s\n", formatInt(report.Summary.OutputTokens))
@@ -514,6 +504,36 @@ func printHuman(w io.Writer, report Report, showBreakdown bool) error {
 		return printBreakdown(w, report)
 	}
 	return nil
+}
+
+// buildScopeParts describes the report's selection for display, shared by the
+// CLI output and the web UI.
+func buildScopeParts(report Report) []string {
+	var parts []string
+	switch {
+	case report.Scope.Session != "":
+		parts = append(parts, "session "+report.Scope.Session)
+	case report.Scope.RootsOnly:
+		parts = append(parts, "root sessions only")
+	default:
+		parts = append(parts, "all sessions")
+	}
+	if report.Scope.Project != "" {
+		parts = append(parts, "project "+report.Scope.Project)
+	}
+	if report.Scope.Since != nil {
+		parts = append(parts, "active since "+report.Scope.Since.Local().Format("2006-01-02 15:04"))
+	}
+	if report.Scope.DeltaSince != nil {
+		parts = append(parts, "delta since "+report.Scope.DeltaSince.Local().Format("2006-01-02 15:04:05"))
+	}
+	if report.Scope.GroupBy != "" {
+		parts = append(parts, "grouped by "+report.Scope.GroupBy)
+	}
+	if report.Scope.IncludeArchived {
+		parts = append(parts, "including archived")
+	}
+	return parts
 }
 
 func printSessions(w io.Writer, report Report) error {
