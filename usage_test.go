@@ -397,7 +397,7 @@ func TestPrintHuman(t *testing.T) {
 		}}},
 	}
 	var output bytes.Buffer
-	if err := printHuman(&output, report); err != nil {
+	if err := printHuman(&output, report, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"Total tokens: 1,234", "Example", "root-a", "Cache hit rate: 50.0%", "test-model", "/tmp/project"} {
@@ -419,7 +419,7 @@ func TestPrintHumanGroups(t *testing.T) {
 		},
 	}
 	var output bytes.Buffer
-	if err := printHuman(&output, report); err != nil {
+	if err := printHuman(&output, report, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"MODEL", "m2", "m1", "230"} {
@@ -439,7 +439,7 @@ func TestPrintHumanCost(t *testing.T) {
 		Sessions:    []Session{{ID: "root-a", Usage: Usage{InputTokens: 1000000, TotalTokens: 1000000}, CostUSD: 1.5}},
 	}
 	var output bytes.Buffer
-	if err := printHuman(&output, report); err != nil {
+	if err := printHuman(&output, report, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"Estimated cost: $1.50", "test-prices", "COST", "$1.50"} {

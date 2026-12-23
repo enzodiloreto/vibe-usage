@@ -2,7 +2,7 @@
 
 `vibe-usage` reads the token counters from Vibe's local session summaries and
 reports usage per session — or aggregated by model, project, or day — with
-optional cost estimation.
+optional cost estimation, delta tracking, and budget alerts.
 
 ## Install
 
@@ -24,15 +24,21 @@ vibe-usage --since 72h      # custom lookback: duration, date, or RFC3339
 vibe-usage --by-model       # aggregate by model
 vibe-usage --by-project     # aggregate by working directory
 vibe-usage --by-day         # aggregate by day (local time)
+vibe-usage --project ~/Apps/quietnotes  # one project only
 vibe-usage --cost           # estimate cost in USD (see below)
+vibe-usage --delta          # only what accumulated since the previous run
+vibe-usage --cost --delta --budget 5    # exit 3 when over budget
+vibe-usage --csv            # spreadsheet-friendly output
+vibe-usage --breakdown      # context composition after the report
 vibe-usage --session abc123 # one session by ID or unique prefix
 vibe-usage --roots-only     # exclude subagent sessions
 vibe-usage --json           # machine-readable output
 vibe-usage --watch          # refresh every 5s; clears the screen on a TTY
 vibe-usage --strict         # exit non-zero on any session-file warning
+vibe-usage --completions bash   # shell completion script
 ```
 
-Exit codes: `0` success, `1` runtime error, `2` flag error.
+Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
 
 ## Flags
 
@@ -42,16 +48,60 @@ Exit codes: `0` success, `1` runtime error, `2` flag error.
 | `--session ID` | Show one session by full ID or unique prefix |
 | `--roots-only` | Exclude subagent sessions |
 | `--json` | Emit JSON (JSON Lines with `--watch`) |
+| `--csv` | Emit CSV instead of the human table (mutually exclusive with `--json`) |
 | `--watch` | Refresh until Ctrl+C |
 | `--interval D` | Refresh interval for `--watch` (default `5s`) |
 | `--top N` | Show only the top N sessions by total tokens; the summary still covers all matched sessions |
 | `--by-model`, `--by-project`, `--by-day` | Aggregate instead of listing sessions (mutually exclusive) |
+| `--project DIR` | Only sessions whose working directory is under DIR |
 | `--since VALUE` | Only sessions active since a duration (`72h`), date (`2006-01-02`, local midnight), or RFC3339 time |
 | `--today`, `--week` | Time-filter shortcuts (mutually exclusive with `--since` and each other) |
+| `--delta` | Report only usage accumulated since the previous run (uses a state file) |
+| `--state FILE` | Delta state file (default `<user cache dir>/vibe-usage/state.json`) |
 | `--cost` | Estimate cost in USD using a price table |
 | `--prices FILE` | Price table file (default `<user config dir>/vibe-usage/prices.json`) |
+| `--budget USD` | Exit with code 3 when the estimated cost exceeds USD (requires `--cost`) |
+| `--include-archived` | Include archived sessions (excluded by default, with a warning) |
+| `--breakdown` | Print the context breakdown (system/tools/skills/conversation) after the report |
 | `--strict` | Exit non-zero if any session file produces warnings |
+| `--completions SHELL` | Print a completion script for `bash`, `zsh`, or `fish` and exit |
 | `--version` | Print version and exit |
+
+The human report shows per-session `CONTEXT` (current context window) and
+`SHARE` (percentage of the report's total tokens) columns, a cache hit rate,
+and total current context tokens in the summary.
+
+## Delta mode: true period usage
+
+Vibe only keeps *current* cumulative counters on disk: old journal records and
+generation checkpoints are pruned, so historical per-period usage **cannot be
+reconstructed** from existing files. `--delta` solves this going forward — it
+snapshots every session's counters to a state file and reports only what
+changed since the previous run:
+
+```sh
+vibe-usage --delta                         # first run: full totals + baseline saved
+vibe-usage --delta                         # later: only the increase since last run
+vibe-usage --delta --watch --interval 60s  # per-minute deltas
+```
+
+Combine with cron for real accounting (cron mails you on the exit-3 alert):
+
+```cron
+# crontab: daily report of the last 24h; exit 3 when the estimate exceeds $5
+0 23 * * *  vibe-usage --delta --cost --budget 5
+```
+
+Notes:
+
+- The first run (or a missing/corrupt state file) shows full totals and saves
+  a baseline, with a note on stderr.
+- Sessions with no change are omitted; decreasing counters are clamped to zero
+  with a warning.
+- The state file is written atomically after each successful report; in watch
+  mode every tick becomes the next baseline.
+- `--delta` composes with the other filters (`--project`, `--today`,
+  `--by-model`, `--cost`, ...), so a delta report can be grouped and priced.
 
 ## Cost estimation
 
@@ -79,29 +129,74 @@ cp prices.example.json ~/.config/vibe-usage/prices.json
 vibe-usage --cost
 ```
 
+## Budget guard
+
+`--budget USD` (requires `--cost`) exits with code **3** when the report's
+estimated cost exceeds the budget. The report is still printed first, so the
+output is never lost. The budget applies to whatever the report covers —
+combine with `--delta` or `--today` for period budgets. In `--watch` mode the
+watch stops when the budget is tripped.
+
+## CSV output
+
+`--csv` emits one row per session (or per group with `--by-*`) with a stable
+column layout: `session_id, parent_id, root_id, title, status, model, project,
+created_at, last_active, input_tokens, output_tokens, total_tokens,
+cached_input_tokens, context_tokens, cost_usd, archived, source`. The
+`cost_usd` column is empty unless `--cost` is enabled.
+
+## Context columns and breakdown
+
+The `CONTEXT` column and the summary's "Context tokens" line come from
+`contextUsage` / `context_usage` — the session's **current context window**.
+`--breakdown` appends the aggregate composition from `context-breakdown.json`
+(system / tools / skills / conversation). The two files measure different
+things (their totals differ), so they are reported separately.
+
+## Shell completions
+
+Scripts are generated from the flag registry, so they always list every flag:
+
+```sh
+vibe-usage --completions bash > ~/.local/share/bash-completion/completions/vibe-usage
+vibe-usage --completions zsh  > ~/.zfunc/_vibe-usage   # add ~/.zfunc to fpath
+vibe-usage --completions fish > ~/.config/fish/completions/vibe-usage.fish
+```
+
+## Archived sessions
+
+Sessions with `archived_at` set in `meta.json` are excluded from reports by
+default, with a warning naming the count. `--include-archived` includes them.
+
 ## Time filters caveat
 
 Token counters in Vibe's session files are **cumulative per session**, not
 per day. `--since`, `--today`, and `--week` select sessions *active* since the
 cutoff, but the totals are those sessions' lifetime totals, not usage within
 the window. Sessions with no discoverable timestamp are excluded from a
-time-filtered report (with a warning). Use `--watch` to watch usage
-accumulate over a period.
+time-filtered report (with a warning). For true per-period usage, use
+`--delta` (see above).
 
 ## Data source and schema coupling
 
 The tool reads `<vibe-home>/logs/session/unified/<session>/`:
 
 - `listing-summary.json` (preferred): `entry.session.tokenUsage`,
-  `entry.session.updatedAt`/`createdAt` (unix milliseconds),
-  `entry.metadata.cwd`/`active_model`
-- `meta.json` (fallback): `token_usage`, `end_time`/`bumped_at`/`start_time`
-  (RFC3339), `environment.working_directory`, `config.active_model`
+  `entry.session.contextUsage`, `entry.session.createdAt`/`updatedAt`
+  (unix milliseconds), `entry.metadata.cwd`/`active_model`
+- `meta.json` (fallback, also read for enrichment): `token_usage`,
+  `context_usage`/`context_tokens`, `start_time`/`end_time`/`bumped_at`
+  (RFC3339), `archived_at`, `environment.working_directory`,
+  `config.active_model`
+- `context-breakdown.json` (optional): system/tools/skills/conversation
+  composition
 
-Last-activity timestamps fall back to the source file's mtime when the JSON
-has none. If Vibe changes these internal files, this tool breaks: parse
-problems surface as warnings on stderr and in the JSON `warnings` field, and
-`--strict` turns them into a hard failure.
+Both listing and meta are read for every session; the primary source provides
+the usage counters and the other fills empty fields (title, model, working
+directory, context, archived). Last-activity timestamps fall back to the
+source file's mtime when the JSON has none. If Vibe changes these internal
+files, this tool breaks: parse problems surface as warnings on stderr and in
+the JSON `warnings` field, and `--strict` turns them into a hard failure.
 
 Watch mode caches parsed sessions and only re-reads files whose size or mtime
 changed.

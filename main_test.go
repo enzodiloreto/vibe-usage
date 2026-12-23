@@ -29,6 +29,9 @@ func TestParseFlagsDefaults(t *testing.T) {
 	if opts.pricesPath == "" {
 		t.Error("pricesPath should default to the user config dir")
 	}
+	if opts.statePath == "" {
+		t.Error("statePath should default to the user cache dir")
+	}
 }
 
 func TestParseFlagsErrors(t *testing.T) {
@@ -47,6 +50,10 @@ func TestParseFlagsErrors(t *testing.T) {
 		{"negative since", []string{"--since=-5h"}},
 		{"positional arg", []string{"extra"}},
 		{"unknown flag", []string{"--bogus"}},
+		{"json and csv", []string{"--json", "--csv"}},
+		{"budget without cost", []string{"--budget=5"}},
+		{"negative budget", []string{"--budget=-1", "--cost"}},
+		{"bad completions shell", []string{"--completions=tcsh"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,6 +176,8 @@ func TestRunMainExitCodes(t *testing.T) {
 		{"version", []string{"--version"}, 0, "vibe-usage", ""},
 		{"unknown flag", []string{"--bogus"}, 2, "", "Usage: vibe-usage"},
 		{"missing session dir", []string{"--vibe-home", t.TempDir()}, 1, "", "no Vibe session logs found"},
+		{"completions bash", []string{"--completions", "bash"}, 0, "vibe-usage", ""},
+		{"bad completions shell", []string{"--completions", "tcsh"}, 2, "", "unsupported shell"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

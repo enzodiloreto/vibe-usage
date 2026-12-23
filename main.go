@@ -21,21 +21,46 @@ import (
 var version = "dev"
 
 type cliOptions struct {
-	vibeHome    string
-	session     string
-	rootsOnly   bool
-	json        bool
-	watch       bool
-	interval    time.Duration
-	version     bool
-	top         int
-	groupBy     string
-	since       time.Time
-	cost        bool
-	pricesPath  string
-	pricesSet   bool
-	strict      bool
-	clearScreen bool
+	vibeHome        string
+	session         string
+	rootsOnly       bool
+	json            bool
+	csv             bool
+	watch           bool
+	interval        time.Duration
+	version         bool
+	top             int
+	byModel         bool
+	byProject       bool
+	byDay           bool
+	groupBy         string // derived from byModel/byProject/byDay
+	project         string
+	sinceRaw        string
+	today           bool
+	week            bool
+	since           time.Time // derived from sinceRaw/today/week
+	delta           bool
+	statePath       string
+	cost            bool
+	pricesPath      string
+	pricesSet       bool
+	budget          float64
+	includeArchived bool
+	breakdown       bool
+	strict          bool
+	completions     string
+	clearScreen     bool
+}
+
+// budgetError is returned when the estimated cost exceeds --budget; runMain
+// maps it to exit code 3.
+type budgetError struct {
+	cost   float64
+	budget float64
+}
+
+func (e *budgetError) Error() string {
+	return fmt.Sprintf("estimated cost $%.2f exceeds budget $%.2f", e.cost, e.budget)
 }
 
 func main() {
@@ -54,6 +79,15 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, versionString())
 		return 0
 	}
+	if opts.completions != "" {
+		flags := flag.NewFlagSet("vibe-usage", flag.ContinueOnError)
+		registerFlags(flags, &cliOptions{}, "")
+		if err := writeCompletions(stdout, opts.completions, flags); err != nil {
+			fmt.Fprintln(stderr, "vibe-usage:", err)
+			return 2
+		}
+		return 0
+	}
 	if f, ok := stdout.(*os.File); ok {
 		if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
 			opts.clearScreen = true
@@ -64,6 +98,10 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	if err := run(ctx, opts, stdout, stderr); err != nil {
 		fmt.Fprintln(stderr, "vibe-usage:", err)
+		var budgetErr *budgetError
+		if errors.As(err, &budgetErr) {
+			return 3
+		}
 		return 1
 	}
 	return 0
@@ -82,6 +120,36 @@ func versionString() string {
 	return "vibe-usage " + v
 }
 
+// registerFlags binds every flag to opts. Completions are generated from the
+// same registry, so the two can never drift apart.
+func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
+	flags.StringVar(&opts.vibeHome, "vibe-home", defaultHome, "Vibe home directory (defaults to $VIBE_HOME or ~/.vibe)")
+	flags.StringVar(&opts.session, "session", "", "show one session by full ID or unique ID prefix")
+	flags.BoolVar(&opts.rootsOnly, "roots-only", false, "exclude subagent sessions from the total")
+	flags.BoolVar(&opts.json, "json", false, "emit JSON (JSON Lines when combined with --watch)")
+	flags.BoolVar(&opts.csv, "csv", false, "emit CSV instead of the human table")
+	flags.BoolVar(&opts.watch, "watch", false, "refresh usage until interrupted")
+	flags.DurationVar(&opts.interval, "interval", 5*time.Second, "refresh interval for --watch")
+	flags.BoolVar(&opts.version, "version", false, "print version and exit")
+	flags.IntVar(&opts.top, "top", 0, "show only the top N sessions by total tokens (0 = all)")
+	flags.BoolVar(&opts.byModel, "by-model", false, "aggregate usage by model")
+	flags.BoolVar(&opts.byProject, "by-project", false, "aggregate usage by project (working directory)")
+	flags.BoolVar(&opts.byDay, "by-day", false, "aggregate usage by day (local time)")
+	flags.StringVar(&opts.project, "project", "", "only include sessions whose working directory is under this path")
+	flags.StringVar(&opts.sinceRaw, "since", "", "only include sessions active since a duration (72h), date (2006-01-02), or RFC3339 time")
+	flags.BoolVar(&opts.today, "today", false, "only include sessions active since local midnight")
+	flags.BoolVar(&opts.week, "week", false, "only include sessions active in the last 7 days (rolling)")
+	flags.BoolVar(&opts.delta, "delta", false, "report only usage accumulated since the previous run (uses a state file)")
+	flags.StringVar(&opts.statePath, "state", "", "delta state file (default: <user cache dir>/vibe-usage/state.json)")
+	flags.BoolVar(&opts.cost, "cost", false, "estimate cost in USD using a price table")
+	flags.StringVar(&opts.pricesPath, "prices", "", "price table JSON file (default: <user config dir>/vibe-usage/prices.json)")
+	flags.Float64Var(&opts.budget, "budget", 0, "exit with code 3 when the estimated cost exceeds this many USD (requires --cost)")
+	flags.BoolVar(&opts.includeArchived, "include-archived", false, "include archived sessions (excluded by default)")
+	flags.BoolVar(&opts.breakdown, "breakdown", false, "print the context breakdown (system/tools/skills/conversation) after the report")
+	flags.BoolVar(&opts.strict, "strict", false, "exit non-zero if any session file produces warnings")
+	flags.StringVar(&opts.completions, "completions", "", "print a shell completion script (bash, zsh, or fish) and exit")
+}
+
 func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	opts := cliOptions{}
 	defaultHome, err := defaultVibeHome()
@@ -90,34 +158,15 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		return opts, err
 	}
 
-	var byModel, byProject, byDay bool
-	var sinceRaw string
-	var today, week bool
-
 	flags := flag.NewFlagSet("vibe-usage", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&opts.vibeHome, "vibe-home", defaultHome, "Vibe home directory (defaults to $VIBE_HOME or ~/.vibe)")
-	flags.StringVar(&opts.session, "session", "", "show one session by full ID or unique ID prefix")
-	flags.BoolVar(&opts.rootsOnly, "roots-only", false, "exclude subagent sessions from the total")
-	flags.BoolVar(&opts.json, "json", false, "emit JSON (JSON Lines when combined with --watch)")
-	flags.BoolVar(&opts.watch, "watch", false, "refresh usage until interrupted")
-	flags.DurationVar(&opts.interval, "interval", 5*time.Second, "refresh interval for --watch")
-	flags.BoolVar(&opts.version, "version", false, "print version and exit")
-	flags.IntVar(&opts.top, "top", 0, "show only the top N sessions by total tokens (0 = all)")
-	flags.BoolVar(&byModel, "by-model", false, "aggregate usage by model")
-	flags.BoolVar(&byProject, "by-project", false, "aggregate usage by project (working directory)")
-	flags.BoolVar(&byDay, "by-day", false, "aggregate usage by day (local time)")
-	flags.StringVar(&sinceRaw, "since", "", "only include sessions active since a duration (72h), date (2006-01-02), or RFC3339 time")
-	flags.BoolVar(&today, "today", false, "only include sessions active since local midnight")
-	flags.BoolVar(&week, "week", false, "only include sessions active in the last 7 days (rolling)")
-	flags.BoolVar(&opts.cost, "cost", false, "estimate cost in USD using a price table")
-	flags.StringVar(&opts.pricesPath, "prices", "", "price table JSON file (default: <user config dir>/vibe-usage/prices.json)")
-	flags.BoolVar(&opts.strict, "strict", false, "exit non-zero if any session file produces warnings")
+	registerFlags(flags, &opts, defaultHome)
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: vibe-usage [flags]")
 		fmt.Fprintln(stderr, "\nRead token counters from Vibe's local session summaries.")
 		fmt.Fprintln(stderr, "\nFlags:")
 		flags.PrintDefaults()
+		fmt.Fprintln(stderr, "\nExit codes: 0 success, 1 runtime error, 2 flag error, 3 budget exceeded.")
 	}
 	if err := flags.Parse(args); err != nil {
 		return opts, err
@@ -135,9 +184,13 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		fmt.Fprintln(stderr, "vibe-usage: --top must be zero or greater")
 		return opts, errors.New("invalid top")
 	}
+	if opts.json && opts.csv {
+		fmt.Fprintln(stderr, "vibe-usage: use only one of --json and --csv")
+		return opts, errors.New("conflicting output formats")
+	}
 
 	groupFlags := 0
-	for _, set := range []bool{byModel, byProject, byDay} {
+	for _, set := range []bool{opts.byModel, opts.byProject, opts.byDay} {
 		if set {
 			groupFlags++
 		}
@@ -147,16 +200,16 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		return opts, errors.New("conflicting group-by flags")
 	}
 	switch {
-	case byModel:
+	case opts.byModel:
 		opts.groupBy = "model"
-	case byProject:
+	case opts.byProject:
 		opts.groupBy = "project"
-	case byDay:
+	case opts.byDay:
 		opts.groupBy = "day"
 	}
 
 	timeFlags := 0
-	for _, set := range []bool{sinceRaw != "", today, week} {
+	for _, set := range []bool{opts.sinceRaw != "", opts.today, opts.week} {
 		if set {
 			timeFlags++
 		}
@@ -167,17 +220,35 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	}
 	now := time.Now()
 	switch {
-	case sinceRaw != "":
-		since, err := parseSince(sinceRaw, now)
+	case opts.sinceRaw != "":
+		since, err := parseSince(opts.sinceRaw, now)
 		if err != nil {
 			fmt.Fprintln(stderr, "vibe-usage:", err)
 			return opts, err
 		}
 		opts.since = since
-	case today:
+	case opts.today:
 		opts.since = localMidnight(now)
-	case week:
+	case opts.week:
 		opts.since = now.Add(-7 * 24 * time.Hour)
+	}
+
+	if opts.budget < 0 {
+		fmt.Fprintln(stderr, "vibe-usage: --budget must be zero or greater")
+		return opts, errors.New("invalid budget")
+	}
+	if opts.budget > 0 && !opts.cost {
+		fmt.Fprintln(stderr, "vibe-usage: --budget requires --cost")
+		return opts, errors.New("budget without cost")
+	}
+
+	if opts.completions != "" {
+		switch opts.completions {
+		case "bash", "zsh", "fish":
+		default:
+			fmt.Fprintf(stderr, "vibe-usage: unsupported shell %q: want bash, zsh, or fish\n", opts.completions)
+			return opts, fmt.Errorf("unsupported shell %q", opts.completions)
+		}
 	}
 
 	flags.Visit(func(f *flag.Flag) {
@@ -189,6 +260,24 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		if dir, err := os.UserConfigDir(); err == nil {
 			opts.pricesPath = filepath.Join(dir, "vibe-usage", "prices.json")
 		}
+	}
+	if opts.statePath == "" {
+		if dir, err := os.UserCacheDir(); err == nil {
+			opts.statePath = filepath.Join(dir, "vibe-usage", "state.json")
+		}
+	}
+	if opts.delta && opts.statePath == "" {
+		fmt.Fprintln(stderr, "vibe-usage: cannot determine a state file location; pass --state")
+		return opts, errors.New("no state file path")
+	}
+
+	if opts.project != "" {
+		absolute, err := filepath.Abs(opts.project)
+		if err != nil {
+			fmt.Fprintln(stderr, "vibe-usage:", err)
+			return opts, err
+		}
+		opts.project = absolute
 	}
 
 	absoluteHome, err := filepath.Abs(opts.vibeHome)
@@ -250,20 +339,50 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 	}
 
 	cache := sessionCache{}
+	var prevState *deltaState
+	if opts.delta {
+		state, err := loadDeltaState(opts.statePath)
+		switch {
+		case err != nil:
+			fmt.Fprintf(stderr, "warning: %v; showing full totals and saving a new baseline\n", err)
+		case state == nil:
+			fmt.Fprintf(stderr, "note: no previous delta state at %s; showing full totals and saving a baseline\n", opts.statePath)
+		}
+		prevState = state
+	}
+
 	printReport := func() error {
 		sessions, loadWarnings, err := loadSessionsCached(opts.vibeHome, cache)
 		if err != nil {
 			return err
 		}
-		report, err := buildReport(opts.vibeHome, sessions, loadWarnings, ReportOptions{
-			Session:     opts.session,
-			RootsOnly:   opts.rootsOnly,
-			Since:       opts.since,
-			Top:         opts.top,
-			GroupBy:     opts.groupBy,
-			Cost:        opts.cost,
-			Prices:      prices,
-			PriceSource: priceSource,
+
+		reportSessions := sessions
+		var deltaSince *time.Time
+		if opts.delta {
+			var clamped int
+			reportSessions, clamped = computeDeltas(sessions, prevState)
+			if clamped > 0 {
+				loadWarnings = append(loadWarnings, fmt.Sprintf("%d session(s) had decreasing counters; deltas clamped to zero", clamped))
+			}
+			if prevState != nil {
+				since := prevState.SavedAt
+				deltaSince = &since
+			}
+		}
+
+		report, err := buildReport(opts.vibeHome, reportSessions, loadWarnings, ReportOptions{
+			Session:         opts.session,
+			RootsOnly:       opts.rootsOnly,
+			Project:         opts.project,
+			IncludeArchived: opts.includeArchived,
+			Since:           opts.since,
+			DeltaSince:      deltaSince,
+			Top:             opts.top,
+			GroupBy:         opts.groupBy,
+			Cost:            opts.cost,
+			Prices:          prices,
+			PriceSource:     priceSource,
 		}, time.Now())
 		if err != nil {
 			return err
@@ -274,14 +393,38 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 		for _, warning := range report.Warnings {
 			fmt.Fprintln(stderr, "warning:", warning)
 		}
-		if opts.json {
+
+		switch {
+		case opts.json:
 			encoder := json.NewEncoder(stdout)
 			if !opts.watch {
 				encoder.SetIndent("", "  ")
 			}
-			return encoder.Encode(report)
+			if err := encoder.Encode(report); err != nil {
+				return err
+			}
+		case opts.csv:
+			if err := printCSV(stdout, report); err != nil {
+				return err
+			}
+		default:
+			if err := printHuman(stdout, report, opts.breakdown); err != nil {
+				return err
+			}
 		}
-		return printHuman(stdout, report)
+
+		if opts.delta {
+			now := time.Now()
+			if err := saveDeltaState(opts.statePath, sessions, now); err != nil {
+				return fmt.Errorf("save delta state: %w", err)
+			}
+			prevState = snapshotState(sessions, now)
+		}
+
+		if opts.budget > 0 && report.Summary.CostUSD > opts.budget {
+			return &budgetError{cost: report.Summary.CostUSD, budget: opts.budget}
+		}
+		return nil
 	}
 
 	if err := printReport(); err != nil {
@@ -299,7 +442,7 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if !opts.json {
+			if !opts.json && !opts.csv {
 				if opts.clearScreen {
 					fmt.Fprint(stdout, "\x1b[H\x1b[2J")
 				} else {
@@ -313,7 +456,7 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 	}
 }
 
-func printHuman(w io.Writer, report Report) error {
+func printHuman(w io.Writer, report Report, showBreakdown bool) error {
 	var scopeParts []string
 	switch {
 	case report.Scope.Session != "":
@@ -323,11 +466,20 @@ func printHuman(w io.Writer, report Report) error {
 	default:
 		scopeParts = append(scopeParts, "all sessions")
 	}
+	if report.Scope.Project != "" {
+		scopeParts = append(scopeParts, "project "+report.Scope.Project)
+	}
 	if report.Scope.Since != nil {
 		scopeParts = append(scopeParts, "active since "+report.Scope.Since.Local().Format("2006-01-02 15:04"))
 	}
+	if report.Scope.DeltaSince != nil {
+		scopeParts = append(scopeParts, "delta since "+report.Scope.DeltaSince.Local().Format("2006-01-02 15:04:05"))
+	}
 	if report.Scope.GroupBy != "" {
 		scopeParts = append(scopeParts, "grouped by "+report.Scope.GroupBy)
+	}
+	if report.Scope.IncludeArchived {
+		scopeParts = append(scopeParts, "including archived")
 	}
 
 	fmt.Fprintf(w, "Generated at: %s\n", report.GeneratedAt.Format(time.RFC3339))
@@ -341,20 +493,32 @@ func printHuman(w io.Writer, report Report) error {
 	if report.Summary.InputTokens > 0 {
 		fmt.Fprintf(w, "Cache hit rate: %.1f%%\n", report.Summary.CacheHitRate*100)
 	}
+	if report.Summary.ContextTokens > 0 {
+		fmt.Fprintf(w, "Context tokens (current windows): %s\n", formatInt(report.Summary.ContextTokens))
+	}
 	if report.CostEnabled {
 		fmt.Fprintf(w, "Estimated cost: $%.2f (prices: %s)\n", report.Summary.CostUSD, report.PriceSource)
 	}
 	fmt.Fprintln(w)
 
+	var err error
 	if report.Scope.GroupBy != "" {
-		return printGroups(w, report)
+		err = printGroups(w, report)
+	} else {
+		err = printSessions(w, report)
 	}
-	return printSessions(w, report)
+	if err != nil {
+		return err
+	}
+	if showBreakdown {
+		return printBreakdown(w, report)
+	}
+	return nil
 }
 
 func printSessions(w io.Writer, report Report) error {
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	header := "SESSION\tTITLE\tSTATUS\tMODEL\tPROJECT\tINPUT\tOUTPUT\tTOTAL"
+	header := "SESSION\tTITLE\tSTATUS\tMODEL\tPROJECT\tCONTEXT\tINPUT\tOUTPUT\tTOTAL\tSHARE"
 	if report.CostEnabled {
 		header += "\tCOST"
 	}
@@ -376,15 +540,21 @@ func printSessions(w io.Writer, report Report) error {
 		if project == "" {
 			project = "-"
 		}
-		row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
+		context := "-"
+		if session.Context != nil {
+			context = formatInt(session.Context.TotalTokens)
+		}
+		row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s",
 			truncate(session.ID, 14),
 			truncate(title, 24),
 			truncate(status, 8),
 			truncate(model, 20),
 			truncateLeft(project, 24),
+			context,
 			formatInt(session.Usage.InputTokens),
 			formatInt(session.Usage.OutputTokens),
 			formatInt(session.Usage.TotalTokens),
+			shareOf(session.Usage.TotalTokens, report.Summary.TotalTokens),
 		)
 		if report.CostEnabled {
 			row += fmt.Sprintf("\t$%.2f", session.CostUSD)
@@ -406,7 +576,7 @@ func printGroups(w io.Writer, report Report) error {
 		label = "GROUP"
 	}
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	header := label + "\tSESSIONS\tINPUT\tOUTPUT\tTOTAL"
+	header := label + "\tSESSIONS\tINPUT\tOUTPUT\tTOTAL\tSHARE"
 	if report.CostEnabled {
 		header += "\tCOST"
 	}
@@ -416,12 +586,13 @@ func printGroups(w io.Writer, report Report) error {
 		if report.Scope.GroupBy == "project" {
 			key = truncateLeft(group.Key, 32)
 		}
-		row := fmt.Sprintf("%s\t%d\t%s\t%s\t%s",
+		row := fmt.Sprintf("%s\t%d\t%s\t%s\t%s\t%s",
 			key,
 			group.Sessions,
 			formatInt(group.Usage.InputTokens),
 			formatInt(group.Usage.OutputTokens),
 			formatInt(group.Usage.TotalTokens),
+			shareOf(group.Usage.TotalTokens, report.Summary.TotalTokens),
 		)
 		if report.CostEnabled {
 			row += fmt.Sprintf("\t$%.2f", group.CostUSD)
@@ -429,6 +600,39 @@ func printGroups(w io.Writer, report Report) error {
 		fmt.Fprintln(table, row)
 	}
 	return table.Flush()
+}
+
+func printBreakdown(w io.Writer, report Report) error {
+	fmt.Fprintln(w)
+	if report.Breakdown == nil {
+		fmt.Fprintln(w, "Context breakdown: no data (no context-breakdown.json for the selected sessions).")
+		return nil
+	}
+	b := report.Breakdown
+	fmt.Fprintf(w, "Context breakdown (from context-breakdown.json, %d sessions):\n", b.Sessions)
+	total := b.System + b.Tools + b.Skills + b.Conversation
+	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(table, "CATEGORY\tTOKENS\tSHARE")
+	for _, row := range []struct {
+		name   string
+		tokens int64
+	}{
+		{"system", b.System},
+		{"tools", b.Tools},
+		{"skills", b.Skills},
+		{"conversation", b.Conversation},
+	} {
+		fmt.Fprintf(table, "%s\t%s\t%s\n", row.name, formatInt(row.tokens), shareOf(row.tokens, total))
+	}
+	return table.Flush()
+}
+
+// shareOf formats part as a percentage of total, or "-" when total is zero.
+func shareOf(part, total int64) string {
+	if total <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f%%", 100*float64(part)/float64(total))
 }
 
 func formatInt(value int64) string {

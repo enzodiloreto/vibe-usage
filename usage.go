@@ -18,18 +18,33 @@ type Usage struct {
 	CachedInputTokens int64 `json:"cached_input_tokens"`
 }
 
+// ContextBreakdown is the composition of a session's current context window,
+// from context-breakdown.json. Sessions counts how many sessions contributed
+// when aggregated into a report.
+type ContextBreakdown struct {
+	System       int64 `json:"system"`
+	Tools        int64 `json:"tools"`
+	Skills       int64 `json:"skills"`
+	Conversation int64 `json:"conversation"`
+	Sessions     int   `json:"sessions,omitempty"`
+}
+
 type Session struct {
-	ID               string     `json:"id"`
-	ParentID         string     `json:"parent_id,omitempty"`
-	RootID           string     `json:"root_id,omitempty"`
-	Title            string     `json:"title,omitempty"`
-	Status           string     `json:"status,omitempty"`
-	Model            string     `json:"model,omitempty"`
-	WorkingDirectory string     `json:"working_directory,omitempty"`
-	LastActive       *time.Time `json:"last_active,omitempty"`
-	Usage            Usage      `json:"usage"`
-	CostUSD          float64    `json:"cost_usd,omitempty"`
-	Source           string     `json:"source"`
+	ID               string            `json:"id"`
+	ParentID         string            `json:"parent_id,omitempty"`
+	RootID           string            `json:"root_id,omitempty"`
+	Title            string            `json:"title,omitempty"`
+	Status           string            `json:"status,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	WorkingDirectory string            `json:"working_directory,omitempty"`
+	CreatedAt        *time.Time        `json:"created_at,omitempty"`
+	LastActive       *time.Time        `json:"last_active,omitempty"`
+	Context          *Usage            `json:"context,omitempty"`
+	ContextBreakdown *ContextBreakdown `json:"context_breakdown,omitempty"`
+	Archived         bool              `json:"archived,omitempty"`
+	Usage            Usage             `json:"usage"`
+	CostUSD          float64           `json:"cost_usd,omitempty"`
+	Source           string            `json:"source"`
 }
 
 // activeTime returns the session's last activity timestamp, or the zero time
@@ -49,16 +64,20 @@ type Summary struct {
 	OutputTokens      int64   `json:"output_tokens"`
 	TotalTokens       int64   `json:"total_tokens"`
 	CachedInputTokens int64   `json:"cached_input_tokens"`
+	ContextTokens     int64   `json:"context_tokens,omitempty"`
 	CacheHitRate      float64 `json:"cache_hit_rate"`
 	CostUSD           float64 `json:"cost_usd,omitempty"`
 }
 
 type Scope struct {
-	Session   string     `json:"session,omitempty"`
-	RootsOnly bool       `json:"roots_only"`
-	Since     *time.Time `json:"since,omitempty"`
-	Top       int        `json:"top,omitempty"`
-	GroupBy   string     `json:"group_by,omitempty"`
+	Session         string     `json:"session,omitempty"`
+	RootsOnly       bool       `json:"roots_only"`
+	Project         string     `json:"project,omitempty"`
+	Since           *time.Time `json:"since,omitempty"`
+	DeltaSince      *time.Time `json:"delta_since,omitempty"`
+	Top             int        `json:"top,omitempty"`
+	GroupBy         string     `json:"group_by,omitempty"`
+	IncludeArchived bool       `json:"include_archived,omitempty"`
 }
 
 type Group struct {
@@ -69,26 +88,64 @@ type Group struct {
 }
 
 type Report struct {
-	VibeHome    string    `json:"vibe_home"`
-	GeneratedAt time.Time `json:"generated_at"`
-	Scope       Scope     `json:"scope"`
-	Summary     Summary   `json:"summary"`
-	Sessions    []Session `json:"sessions"`
-	Groups      []Group   `json:"groups,omitempty"`
-	CostEnabled bool      `json:"cost_enabled,omitempty"`
-	PriceSource string    `json:"price_source,omitempty"`
-	Warnings    []string  `json:"warnings,omitempty"`
+	VibeHome    string            `json:"vibe_home"`
+	GeneratedAt time.Time         `json:"generated_at"`
+	Scope       Scope             `json:"scope"`
+	Summary     Summary           `json:"summary"`
+	Sessions    []Session         `json:"sessions"`
+	Groups      []Group           `json:"groups,omitempty"`
+	Breakdown   *ContextBreakdown `json:"breakdown,omitempty"`
+	CostEnabled bool              `json:"cost_enabled,omitempty"`
+	PriceSource string            `json:"price_source,omitempty"`
+	Warnings    []string          `json:"warnings,omitempty"`
 }
 
 type ReportOptions struct {
-	Session     string
-	RootsOnly   bool
-	Since       time.Time // zero means no time filter
-	Top         int       // zero means no limit
-	GroupBy     string    // "", "model", "project", or "day"
-	Cost        bool
-	Prices      PriceTable
-	PriceSource string
+	Session         string
+	RootsOnly       bool
+	Project         string
+	IncludeArchived bool
+	Since           time.Time // zero means no time filter
+	DeltaSince      *time.Time
+	Top             int    // zero means no limit
+	GroupBy         string // "", "model", "project", or "day"
+	Cost            bool
+	Prices          PriceTable
+	PriceSource     string
+}
+
+// tokenUsageJSON mirrors the camelCase usage objects in listing-summary.json.
+type tokenUsageJSON struct {
+	InputTokens       int64 `json:"inputTokens"`
+	OutputTokens      int64 `json:"outputTokens"`
+	TotalTokens       int64 `json:"totalTokens"`
+	CachedInputTokens int64 `json:"cachedInputTokens"`
+}
+
+// tokenUsageSnakeJSON mirrors the snake_case usage objects in meta.json.
+type tokenUsageSnakeJSON struct {
+	InputTokens       int64 `json:"input_tokens"`
+	OutputTokens      int64 `json:"output_tokens"`
+	TotalTokens       int64 `json:"total_tokens"`
+	CachedInputTokens int64 `json:"cached_input_tokens"`
+}
+
+func (u *tokenUsageJSON) usage() Usage {
+	return Usage{
+		InputTokens:       u.InputTokens,
+		OutputTokens:      u.OutputTokens,
+		TotalTokens:       totalTokens(u.TotalTokens, u.InputTokens, u.OutputTokens),
+		CachedInputTokens: u.CachedInputTokens,
+	}
+}
+
+func (u *tokenUsageSnakeJSON) usage() Usage {
+	return Usage{
+		InputTokens:       u.InputTokens,
+		OutputTokens:      u.OutputTokens,
+		TotalTokens:       totalTokens(u.TotalTokens, u.InputTokens, u.OutputTokens),
+		CachedInputTokens: u.CachedInputTokens,
+	}
 }
 
 type listingFile struct {
@@ -103,12 +160,8 @@ type listingFile struct {
 			Status          struct {
 				Type string `json:"type"`
 			} `json:"status"`
-			TokenUsage *struct {
-				InputTokens       int64 `json:"inputTokens"`
-				OutputTokens      int64 `json:"outputTokens"`
-				TotalTokens       int64 `json:"totalTokens"`
-				CachedInputTokens int64 `json:"cachedInputTokens"`
-			} `json:"tokenUsage"`
+			TokenUsage   *tokenUsageJSON `json:"tokenUsage"`
+			ContextUsage *tokenUsageJSON `json:"contextUsage"`
 		} `json:"session"`
 		Metadata struct {
 			CWD         string `json:"cwd"`
@@ -124,6 +177,8 @@ type metaFile struct {
 	StartTime       string `json:"start_time"`
 	EndTime         string `json:"end_time"`
 	BumpedAt        string `json:"bumped_at"`
+	ArchivedAt      string `json:"archived_at"`
+	ContextTokens   int64  `json:"context_tokens"`
 	Environment     struct {
 		WorkingDirectory string `json:"working_directory"`
 	} `json:"environment"`
@@ -132,12 +187,8 @@ type metaFile struct {
 		ActiveModel string `json:"active_model"`
 		ModelName   string `json:"model_name"`
 	} `json:"config"`
-	TokenUsage *struct {
-		InputTokens       int64 `json:"input_tokens"`
-		OutputTokens      int64 `json:"output_tokens"`
-		TotalTokens       int64 `json:"total_tokens"`
-		CachedInputTokens int64 `json:"cached_input_tokens"`
-	} `json:"token_usage"`
+	TokenUsage   *tokenUsageSnakeJSON `json:"token_usage"`
+	ContextUsage *tokenUsageSnakeJSON `json:"context_usage"`
 }
 
 // fileStamp identifies a file version for cache invalidation.
@@ -167,11 +218,12 @@ func (s fileStamp) sameFile(o fileStamp) bool {
 }
 
 type cacheEntry struct {
-	listing  fileStamp
-	meta     fileStamp
-	session  Session
-	source   string
-	warnings []string
+	listing   fileStamp
+	meta      fileStamp
+	breakdown fileStamp
+	session   Session
+	source    string
+	warnings  []string
 }
 
 // sessionCache caches parsed sessions by directory, invalidated by file
@@ -203,11 +255,13 @@ func loadSessionsCached(vibeHome string, cache sessionCache) ([]Session, []strin
 		seen[dir] = true
 		listingStamp := stampFile(filepath.Join(dir, "listing-summary.json"))
 		metaStamp := stampFile(filepath.Join(dir, "meta.json"))
+		breakdownStamp := stampFile(filepath.Join(dir, "context-breakdown.json"))
 
 		if cache != nil {
 			if cached, ok := cache[dir]; ok &&
 				cached.listing.sameFile(listingStamp) &&
-				cached.meta.sameFile(metaStamp) {
+				cached.meta.sameFile(metaStamp) &&
+				cached.breakdown.sameFile(breakdownStamp) {
 				warnings = append(warnings, cached.warnings...)
 				if cached.source == "" {
 					continue
@@ -217,15 +271,16 @@ func loadSessionsCached(vibeHome string, cache sessionCache) ([]Session, []strin
 			}
 		}
 
-		result := readSessionDir(dir, listingStamp, metaStamp)
+		result := readSessionDir(dir, listingStamp, metaStamp, breakdownStamp)
 		warnings = append(warnings, result.warnings...)
 		if cache != nil {
 			cache[dir] = cacheEntry{
-				listing:  listingStamp,
-				meta:     metaStamp,
-				session:  result.session,
-				source:   result.source,
-				warnings: result.warnings,
+				listing:   listingStamp,
+				meta:      metaStamp,
+				breakdown: breakdownStamp,
+				session:   result.session,
+				source:    result.source,
+				warnings:  result.warnings,
 			}
 		}
 		if result.source == "" {
@@ -250,39 +305,91 @@ type readResult struct {
 	warnings []string
 }
 
-func readSessionDir(dir string, listingStamp, metaStamp fileStamp) readResult {
+// readSessionDir reads both listing-summary.json and meta.json. The listing is
+// the primary source when valid, meta.json the fallback; the non-primary file
+// still enriches empty fields (title, model, context, archived flag).
+// context-breakdown.json is optional enrichment and never fails the session.
+func readSessionDir(dir string, listingStamp, metaStamp, breakdownStamp fileStamp) readResult {
 	var result readResult
+	base := filepath.Base(dir)
+
+	var listing *Session
 	listingPath := filepath.Join(dir, "listing-summary.json")
-	listingData, listingErr := os.ReadFile(listingPath)
-	if listingErr == nil {
-		session, err := parseListingSummary(listingData, filepath.Base(dir), listingStamp.modTime)
-		if err == nil {
-			session.Source = "listing-summary.json"
-			result.session = session
-			result.source = session.Source
-			return result
+	if data, err := os.ReadFile(listingPath); err == nil {
+		if session, err := parseListingSummary(data, base, listingStamp.modTime); err == nil {
+			listing = &session
+		} else {
+			result.warnings = append(result.warnings, fmt.Sprintf("%s: %v", listingPath, err))
 		}
-		result.warnings = append(result.warnings, fmt.Sprintf("%s: %v", listingPath, err))
-	} else if !errors.Is(listingErr, os.ErrNotExist) {
-		result.warnings = append(result.warnings, fmt.Sprintf("read %s: %v", listingPath, listingErr))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		result.warnings = append(result.warnings, fmt.Sprintf("read %s: %v", listingPath, err))
 	}
 
+	var meta *Session
 	metaPath := filepath.Join(dir, "meta.json")
-	metaData, metaErr := os.ReadFile(metaPath)
-	if metaErr == nil {
-		session, err := parseMeta(metaData, filepath.Base(dir), metaStamp.modTime)
-		if err == nil {
-			session.Source = "meta.json"
-			result.session = session
-			result.source = session.Source
-			return result
+	if data, err := os.ReadFile(metaPath); err == nil {
+		if session, err := parseMeta(data, base, metaStamp.modTime); err == nil {
+			meta = &session
+		} else {
+			result.warnings = append(result.warnings, fmt.Sprintf("%s: %v", metaPath, err))
 		}
-		result.warnings = append(result.warnings, fmt.Sprintf("%s: %v", metaPath, err))
-	} else if !errors.Is(metaErr, os.ErrNotExist) {
-		result.warnings = append(result.warnings, fmt.Sprintf("read %s: %v", metaPath, metaErr))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		result.warnings = append(result.warnings, fmt.Sprintf("read %s: %v", metaPath, err))
 	}
 
+	switch {
+	case listing != nil:
+		result.session = *listing
+		result.source = "listing-summary.json"
+		mergeSession(&result.session, meta)
+	case meta != nil:
+		result.session = *meta
+		result.source = "meta.json"
+		mergeSession(&result.session, listing)
+	default:
+		return result
+	}
+
+	breakdownPath := filepath.Join(dir, "context-breakdown.json")
+	if data, err := os.ReadFile(breakdownPath); err == nil {
+		var breakdown ContextBreakdown
+		if err := json.Unmarshal(data, &breakdown); err == nil {
+			result.session.ContextBreakdown = &breakdown
+		} else {
+			result.warnings = append(result.warnings, fmt.Sprintf("%s: %v", breakdownPath, err))
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		result.warnings = append(result.warnings, fmt.Sprintf("read %s: %v", breakdownPath, err))
+	}
+
+	result.session.Source = result.source
 	return result
+}
+
+// mergeSession fills the empty fields of dst from src, the non-primary source.
+func mergeSession(dst *Session, src *Session) {
+	if src == nil {
+		return
+	}
+	if dst.Title == "" {
+		dst.Title = src.Title
+	}
+	if dst.Model == "" {
+		dst.Model = src.Model
+	}
+	if dst.WorkingDirectory == "" {
+		dst.WorkingDirectory = src.WorkingDirectory
+	}
+	if dst.CreatedAt == nil {
+		dst.CreatedAt = src.CreatedAt
+	}
+	if dst.LastActive == nil {
+		dst.LastActive = src.LastActive
+	}
+	if dst.Context == nil {
+		dst.Context = src.Context
+	}
+	dst.Archived = dst.Archived || src.Archived
 }
 
 func parseListingSummary(data []byte, fallbackID string, modTime time.Time) (Session, error) {
@@ -310,6 +417,16 @@ func parseListingSummary(data []byte, fallbackID string, modTime time.Time) (Ses
 	case raw.CreatedAt != 0:
 		lastActive = time.UnixMilli(raw.CreatedAt)
 	}
+	var createdAt *time.Time
+	if raw.CreatedAt != 0 {
+		t := time.UnixMilli(raw.CreatedAt)
+		createdAt = &t
+	}
+	var context *Usage
+	if raw.ContextUsage != nil {
+		u := raw.ContextUsage.usage()
+		context = &u
+	}
 	return Session{
 		ID:               id,
 		ParentID:         raw.ParentSessionID,
@@ -318,13 +435,10 @@ func parseListingSummary(data []byte, fallbackID string, modTime time.Time) (Ses
 		Status:           raw.Status.Type,
 		Model:            doc.Entry.Metadata.ActiveModel,
 		WorkingDirectory: doc.Entry.Metadata.CWD,
+		CreatedAt:        createdAt,
 		LastActive:       timePtr(lastActive),
-		Usage: Usage{
-			InputTokens:       raw.TokenUsage.InputTokens,
-			OutputTokens:      raw.TokenUsage.OutputTokens,
-			TotalTokens:       totalTokens(raw.TokenUsage.TotalTokens, raw.TokenUsage.InputTokens, raw.TokenUsage.OutputTokens),
-			CachedInputTokens: raw.TokenUsage.CachedInputTokens,
-		},
+		Context:          context,
+		Usage:            raw.TokenUsage.usage(),
 	}, nil
 }
 
@@ -353,12 +467,20 @@ func parseMeta(data []byte, fallbackID string, modTime time.Time) (Session, erro
 	if workingDirectory == "" {
 		workingDirectory = doc.OriginDirectory
 	}
+	createdAt := parseTimeField(doc.StartTime)
 	lastActive := modTime
 	for _, raw := range []string{doc.EndTime, doc.BumpedAt, doc.StartTime} {
 		if t := parseTimeField(raw); !t.IsZero() {
 			lastActive = t
 			break
 		}
+	}
+	var context *Usage
+	if doc.ContextUsage != nil {
+		u := doc.ContextUsage.usage()
+		context = &u
+	} else if doc.ContextTokens != 0 {
+		context = &Usage{TotalTokens: doc.ContextTokens}
 	}
 	return Session{
 		ID:               id,
@@ -367,13 +489,11 @@ func parseMeta(data []byte, fallbackID string, modTime time.Time) (Session, erro
 		Title:            doc.Title,
 		Model:            model,
 		WorkingDirectory: workingDirectory,
+		CreatedAt:        timePtr(createdAt),
 		LastActive:       timePtr(lastActive),
-		Usage: Usage{
-			InputTokens:       doc.TokenUsage.InputTokens,
-			OutputTokens:      doc.TokenUsage.OutputTokens,
-			TotalTokens:       totalTokens(doc.TokenUsage.TotalTokens, doc.TokenUsage.InputTokens, doc.TokenUsage.OutputTokens),
-			CachedInputTokens: doc.TokenUsage.CachedInputTokens,
-		},
+		Context:          context,
+		Archived:         doc.ArchivedAt != "",
+		Usage:            doc.TokenUsage.usage(),
 	}, nil
 }
 
@@ -430,6 +550,41 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 	}
 
 	allWarnings := append([]string(nil), warnings...)
+
+	if opts.Project != "" {
+		var kept []Session
+		noWorkingDir := 0
+		for _, session := range selected {
+			if session.WorkingDirectory == "" {
+				noWorkingDir++
+				continue
+			}
+			if pathWithin(session.WorkingDirectory, opts.Project) {
+				kept = append(kept, session)
+			}
+		}
+		if noWorkingDir > 0 {
+			allWarnings = append(allWarnings, fmt.Sprintf("%d session(s) have no working directory and were excluded by the project filter", noWorkingDir))
+		}
+		selected = kept
+	}
+
+	if !opts.IncludeArchived {
+		var kept []Session
+		archived := 0
+		for _, session := range selected {
+			if session.Archived {
+				archived++
+				continue
+			}
+			kept = append(kept, session)
+		}
+		if archived > 0 {
+			allWarnings = append(allWarnings, fmt.Sprintf("%d archived session(s) excluded; pass --include-archived to include them", archived))
+		}
+		selected = kept
+	}
+
 	if !opts.Since.IsZero() {
 		var kept []Session
 		unknown := 0
@@ -466,7 +621,15 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 	report := Report{
 		VibeHome:    vibeHome,
 		GeneratedAt: now.UTC(),
-		Scope:       Scope{Session: opts.Session, RootsOnly: opts.RootsOnly, Top: opts.Top, GroupBy: opts.GroupBy},
+		Scope: Scope{
+			Session:         opts.Session,
+			RootsOnly:       opts.RootsOnly,
+			Project:         opts.Project,
+			DeltaSince:      opts.DeltaSince,
+			Top:             opts.Top,
+			GroupBy:         opts.GroupBy,
+			IncludeArchived: opts.IncludeArchived,
+		},
 		Sessions:    selected,
 		CostEnabled: opts.Cost,
 		PriceSource: opts.PriceSource,
@@ -484,6 +647,7 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 	}
 
 	report.Summary.Sessions = len(selected)
+	var breakdown *ContextBreakdown
 	for _, session := range selected {
 		if session.ParentID == "" {
 			report.Summary.RootSessions++
@@ -495,7 +659,21 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		report.Summary.TotalTokens += session.Usage.TotalTokens
 		report.Summary.CachedInputTokens += session.Usage.CachedInputTokens
 		report.Summary.CostUSD += session.CostUSD
+		if session.Context != nil {
+			report.Summary.ContextTokens += session.Context.TotalTokens
+		}
+		if session.ContextBreakdown != nil {
+			if breakdown == nil {
+				breakdown = &ContextBreakdown{}
+			}
+			breakdown.System += session.ContextBreakdown.System
+			breakdown.Tools += session.ContextBreakdown.Tools
+			breakdown.Skills += session.ContextBreakdown.Skills
+			breakdown.Conversation += session.ContextBreakdown.Conversation
+			breakdown.Sessions++
+		}
 	}
+	report.Breakdown = breakdown
 	if report.Summary.InputTokens > 0 {
 		report.Summary.CacheHitRate = float64(report.Summary.CachedInputTokens) / float64(report.Summary.InputTokens)
 	}
@@ -504,6 +682,16 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		report.Groups = buildGroups(selected, opts.GroupBy)
 	}
 	return report, nil
+}
+
+// pathWithin reports whether path equals root or lives underneath it.
+func pathWithin(path, root string) bool {
+	path = filepath.Clean(path)
+	root = filepath.Clean(root)
+	if path == root {
+		return true
+	}
+	return strings.HasPrefix(path, root+string(os.PathSeparator))
 }
 
 func buildGroups(sessions []Session, groupBy string) []Group {
