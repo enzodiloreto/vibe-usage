@@ -37,6 +37,8 @@ vibe-usage --watch          # refresh every 5s; clears the screen on a TTY
 vibe-usage --strict         # exit non-zero on any session-file warning
 vibe-usage --completions bash   # shell completion script
 vibe-usage --serve          # web dashboard on http://127.0.0.1:8080
+vibe-usage --compact        # one-line summary for shell prompts
+vibe-usage --output report.txt  # write the report to a file
 ```
 
 Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
@@ -68,6 +70,10 @@ Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
 | `--completions SHELL` | Print a completion script for `bash`, `zsh`, or `fish` and exit |
 | `--serve` | Serve the web dashboard over HTTP instead of printing a report |
 | `--addr ADDR` | Listen address for `--serve` (default `127.0.0.1:8080`) |
+| `--auth-token TOKEN` | Require HTTP basic auth (user `vibe`, password TOKEN) for `--serve` |
+| `--compact` | Print a single-line summary (for shell prompts and statuslines) |
+| `--config FILE` | Config file with default flag values (default `<user config dir>/vibe-usage/config.json`) |
+| `--output FILE` | Write the report to FILE instead of stdout |
 | `--version` | Print version and exit |
 
 The human report shows per-session `CONTEXT` (current context window) and
@@ -121,11 +127,17 @@ CSS — **no JavaScript, no Node, no external dependencies**. The template and
 stylesheet are embedded in the binary via `go:embed`. It offers:
 
 - summary cards (sessions, tokens, cache hit rate, context, cost with `--cost`)
-- a filter form (GET, no JS): session prefix, project, period, grouping,
-  top N, roots-only, archived
+- a filter form (GET, no JS): session ID prefix, title substring, project,
+  period, grouping, rows per page, roots-only, archived
+- **sortable columns**: click a header to sort, click again to reverse; the
+  active column shows an arrow and filters are preserved
 - **click any session row** for a detail page: usage cards, full metadata
-  (IDs, model, project, timestamps, source file), and the context breakdown;
-  the back link preserves your filters
+  (IDs, model, project, timestamps, source file), a subagent session list
+  with links, and the context breakdown; parent/root links and the back link
+  preserve your filters
+- **pagination** when a per-page row count is set, with prev/next links
+- a **daily trend chart** (CSS only) above the table, respecting all filters
+- **export links** (CSV / JSON) downloading the full filtered report
 - a **theme switch** (System / Light / Dark) in the header, persisted in a
   cookie via a small POST form — no JavaScript; System follows the OS setting
 - CSS bar charts in the Total column (decorative; the numbers are also text)
@@ -133,14 +145,60 @@ stylesheet are embedded in the binary via `go:embed`. It offers:
   (context, status, model, project, input/output, share) collapse
   responsively as the window narrows, with the wrapper scrolling only as a
   last resort
-- light/dark themes via `color-scheme` + `light-dark()`; the manual override
-  sets `data-theme` on `<html>`, which switches every token at once
+- light/dark themes via explicit token blocks keyed on `color-scheme` and
+  `data-theme` on `<html>`
 - optional auto-refresh through the Refresh select (a `<meta refresh>` tag,
   still no JS)
 
-It binds to localhost by default and has **no authentication** — do not
-expose it to untrusted networks. In serve mode only `--vibe-home`, `--cost`,
-`--prices`, and `--addr` apply; the report-output flags are ignored.
+It binds to localhost by default. To expose it beyond localhost, set
+`--auth-token TOKEN` to require HTTP basic auth (username `vibe`, password
+TOKEN, compared in constant time); without it there is **no authentication**,
+so do not expose an unprotected instance to untrusted networks. In serve mode
+only `--vibe-home`, `--cost`, `--prices`, `--addr`, and `--auth-token` apply;
+the report-output flags are ignored.
+
+## Compact output
+
+`--compact` prints a single line for shell prompts and statuslines:
+
+```sh
+$ vibe-usage --compact --today
+since 2026-12-23 · 9 sessions · 207.2M tok · 97% cache
+```
+
+The line shows the active filters, session count, total tokens (K/M/B
+suffixes), estimated cost with `--cost`, and cache hit rate. It composes with
+`--watch` for a live-updating status line.
+
+## Configuration file
+
+Default flag values can live in `<user config dir>/vibe-usage/config.json`
+(override with `--config FILE`). The command line always wins; unknown keys
+warn; invalid values error. Example:
+
+```json
+{
+  "cost": true,
+  "top": 20,
+  "interval": "10s"
+}
+```
+
+## Data accuracy warnings
+
+The tool surfaces data problems instead of silently summing them:
+
+- sessions with **no model**, or models **missing from the price table**, are
+  priced at the default rate — with `--cost` a warning states how many
+  sessions and tokens that covers;
+- a prices file older than **30 days** triggers a staleness warning;
+- impossible counters (negative counts, cached input exceeding input, total
+  differing from input + output) warn per session;
+- an unknown `listing-summary.json` `summary_version` warns that fields may
+  be misread.
+
+Warnings go to stderr, the JSON `warnings` field, and the web UI warnings
+panel; `--strict` turns them into a hard failure.
 
 ## Cost estimation
 
