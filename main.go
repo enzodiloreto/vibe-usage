@@ -26,6 +26,7 @@ type cliOptions struct {
 	rootsOnly       bool
 	json            bool
 	csv             bool
+	compact         bool
 	watch           bool
 	interval        time.Duration
 	version         bool
@@ -44,6 +45,7 @@ type cliOptions struct {
 	cost            bool
 	pricesPath      string
 	pricesSet       bool
+	configPath      string
 	budget          float64
 	includeArchived bool
 	breakdown       bool
@@ -51,6 +53,7 @@ type cliOptions struct {
 	completions     string
 	serve           bool
 	addr            string
+	output          string
 	clearScreen     bool
 }
 
@@ -97,6 +100,15 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
+	if opts.output != "" {
+		f, err := os.Create(opts.output)
+		if err != nil {
+			fmt.Fprintln(stderr, "vibe-usage:", err)
+			return 1
+		}
+		defer f.Close()
+		stdout = f
+	}
 	if f, ok := stdout.(*os.File); ok {
 		if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
 			opts.clearScreen = true
@@ -137,6 +149,7 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.rootsOnly, "roots-only", false, "exclude subagent sessions from the total")
 	flags.BoolVar(&opts.json, "json", false, "emit JSON (JSON Lines when combined with --watch)")
 	flags.BoolVar(&opts.csv, "csv", false, "emit CSV instead of the human table")
+	flags.BoolVar(&opts.compact, "compact", false, "print a single-line summary (for shell prompts and statuslines)")
 	flags.BoolVar(&opts.watch, "watch", false, "refresh usage until interrupted")
 	flags.DurationVar(&opts.interval, "interval", 5*time.Second, "refresh interval for --watch")
 	flags.BoolVar(&opts.version, "version", false, "print version and exit")
@@ -152,6 +165,7 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.StringVar(&opts.statePath, "state", "", "delta state file (default: <user cache dir>/vibe-usage/state.json)")
 	flags.BoolVar(&opts.cost, "cost", false, "estimate cost in USD using a price table")
 	flags.StringVar(&opts.pricesPath, "prices", "", "price table JSON file (default: <user config dir>/vibe-usage/prices.json)")
+	flags.StringVar(&opts.configPath, "config", "", "config file with default flag values (default: <user config dir>/vibe-usage/config.json)")
 	flags.Float64Var(&opts.budget, "budget", 0, "exit with code 3 when the estimated cost exceeds this many USD (requires --cost)")
 	flags.BoolVar(&opts.includeArchived, "include-archived", false, "include archived sessions (excluded by default)")
 	flags.BoolVar(&opts.breakdown, "breakdown", false, "print the context breakdown (system/tools/skills/conversation) after the report")
@@ -159,6 +173,7 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.StringVar(&opts.completions, "completions", "", "print a shell completion script (bash, zsh, or fish) and exit")
 	flags.BoolVar(&opts.serve, "serve", false, "serve the web UI over HTTP instead of printing a report")
 	flags.StringVar(&opts.addr, "addr", "127.0.0.1:8080", "listen address for --serve")
+	flags.StringVar(&opts.output, "output", "", "write the report to FILE instead of stdout")
 }
 
 func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
@@ -187,6 +202,15 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		flags.Usage()
 		return opts, errors.New("unexpected positional arguments")
 	}
+	if opts.configPath == "" {
+		if dir, err := os.UserConfigDir(); err == nil {
+			opts.configPath = filepath.Join(dir, "vibe-usage", "config.json")
+		}
+	}
+	if err := applyConfigFile(flags, opts.configPath, stderr); err != nil {
+		fmt.Fprintln(stderr, "vibe-usage:", err)
+		return opts, err
+	}
 	if opts.interval <= 0 {
 		fmt.Fprintln(stderr, "vibe-usage: --interval must be greater than zero")
 		return opts, errors.New("invalid interval")
@@ -195,8 +219,14 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		fmt.Fprintln(stderr, "vibe-usage: --top must be zero or greater")
 		return opts, errors.New("invalid top")
 	}
-	if opts.json && opts.csv {
-		fmt.Fprintln(stderr, "vibe-usage: use only one of --json and --csv")
+	formats := 0
+	for _, set := range []bool{opts.json, opts.csv, opts.compact} {
+		if set {
+			formats++
+		}
+	}
+	if formats > 1 {
+		fmt.Fprintln(stderr, "vibe-usage: use only one of --json, --csv, --compact")
 		return opts, errors.New("conflicting output formats")
 	}
 
@@ -264,6 +294,10 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	if opts.serve && opts.addr == "" {
 		fmt.Fprintln(stderr, "vibe-usage: --addr must not be empty with --serve")
 		return opts, errors.New("empty listen address")
+	}
+	if opts.serve && opts.output != "" {
+		fmt.Fprintln(stderr, "vibe-usage: --output cannot be combined with --serve")
+		return opts, errors.New("output with serve")
 	}
 
 	flags.Visit(func(f *flag.Flag) {
@@ -422,6 +456,10 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			if err := printCSV(stdout, report); err != nil {
 				return err
 			}
+		case opts.compact:
+			if err := printCompact(stdout, report); err != nil {
+				return err
+			}
 		default:
 			if err := printHuman(stdout, report, opts.breakdown); err != nil {
 				return err
@@ -457,7 +495,7 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			if !opts.json && !opts.csv {
+			if !opts.json && !opts.csv && !opts.compact {
 				if opts.clearScreen {
 					fmt.Fprint(stdout, "\x1b[H\x1b[2J")
 				} else {

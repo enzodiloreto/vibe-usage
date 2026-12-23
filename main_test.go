@@ -12,6 +12,7 @@ import (
 
 func TestParseFlagsDefaults(t *testing.T) {
 	t.Setenv("VIBE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var stderr bytes.Buffer
 	opts, err := parseFlags(nil, &stderr)
 	if err != nil {
@@ -36,6 +37,7 @@ func TestParseFlagsDefaults(t *testing.T) {
 
 func TestParseFlagsErrors(t *testing.T) {
 	t.Setenv("VIBE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	tests := []struct {
 		name string
 		args []string
@@ -51,6 +53,9 @@ func TestParseFlagsErrors(t *testing.T) {
 		{"positional arg", []string{"extra"}},
 		{"unknown flag", []string{"--bogus"}},
 		{"json and csv", []string{"--json", "--csv"}},
+		{"json and compact", []string{"--json", "--compact"}},
+		{"csv and compact", []string{"--csv", "--compact"}},
+		{"output with serve", []string{"--serve", "--output", "x.txt"}},
 		{"budget without cost", []string{"--budget=5"}},
 		{"negative budget", []string{"--budget=-1", "--cost"}},
 		{"bad completions shell", []string{"--completions=tcsh"}},
@@ -67,6 +72,7 @@ func TestParseFlagsErrors(t *testing.T) {
 
 func TestParseFlagsGroupBy(t *testing.T) {
 	t.Setenv("VIBE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	tests := []struct {
 		args []string
 		want string
@@ -90,6 +96,7 @@ func TestParseFlagsGroupBy(t *testing.T) {
 
 func TestParseFlagsSince(t *testing.T) {
 	t.Setenv("VIBE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	now := time.Now()
 	var stderr bytes.Buffer
 
@@ -164,6 +171,7 @@ func TestParseSince(t *testing.T) {
 func TestRunMainExitCodes(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("VIBE_HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	tests := []struct {
 		name     string

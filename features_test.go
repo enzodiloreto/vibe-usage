@@ -384,6 +384,7 @@ func TestCompletions(t *testing.T) {
 }
 
 func TestRunMainBudget(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	home := t.TempDir()
 	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 1_000_000, OutputTokens: 100_000, TotalTokens: 1_100_000})
 
