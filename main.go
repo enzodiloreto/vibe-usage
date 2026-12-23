@@ -54,6 +54,7 @@ type cliOptions struct {
 	serve           bool
 	addr            string
 	output          string
+	authToken       string
 	clearScreen     bool
 }
 
@@ -174,6 +175,7 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.serve, "serve", false, "serve the web UI over HTTP instead of printing a report")
 	flags.StringVar(&opts.addr, "addr", "127.0.0.1:8080", "listen address for --serve")
 	flags.StringVar(&opts.output, "output", "", "write the report to FILE instead of stdout")
+	flags.StringVar(&opts.authToken, "auth-token", "", "require HTTP basic auth (user: vibe, password: TOKEN) for --serve")
 }
 
 func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
@@ -298,6 +300,10 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	if opts.serve && opts.output != "" {
 		fmt.Fprintln(stderr, "vibe-usage: --output cannot be combined with --serve")
 		return opts, errors.New("output with serve")
+	}
+	if opts.authToken != "" && !opts.serve {
+		fmt.Fprintln(stderr, "vibe-usage: --auth-token requires --serve")
+		return opts, errors.New("auth token without serve")
 	}
 
 	flags.Visit(func(f *flag.Flag) {

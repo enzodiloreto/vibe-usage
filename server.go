@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -229,7 +231,28 @@ func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Ha
 	mux.HandleFunc("GET /export", ws.handleExport)
 	mux.HandleFunc("POST /theme", ws.handleTheme)
 	mux.HandleFunc("GET /static/style.css", ws.handleCSS)
-	return mux, nil
+	var handler http.Handler = mux
+	if opts.authToken != "" {
+		handler = basicAuth(mux, opts.authToken)
+	}
+	return handler, nil
+}
+
+// basicAuth wraps next with HTTP basic authentication. The username is always
+// "vibe"; the password must equal token. SHA-256 hashes are compared in
+// constant time so the token cannot leak through timing or length.
+func basicAuth(next http.Handler, token string) http.Handler {
+	want := sha256.Sum256([]byte(token))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		got := sha256.Sum256([]byte(pass))
+		if !ok || user != "vibe" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="vibe-usage", charset="UTF-8"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // runServer serves the web UI until interrupted. Only --vibe-home, --cost,

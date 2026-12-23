@@ -56,6 +56,7 @@ func TestParseFlagsErrors(t *testing.T) {
 		{"json and compact", []string{"--json", "--compact"}},
 		{"csv and compact", []string{"--csv", "--compact"}},
 		{"output with serve", []string{"--serve", "--output", "x.txt"}},
+		{"auth token without serve", []string{"--auth-token", "secret"}},
 		{"budget without cost", []string{"--budget=5"}},
 		{"negative budget", []string{"--budget=-1", "--cost"}},
 		{"bad completions shell", []string{"--completions=tcsh"}},

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -369,5 +370,59 @@ func TestWebTrend(t *testing.T) {
 	}
 	if !strings.Contains(body, `trend-day">12-22<`) {
 		t.Errorf("trend should keep the matching day")
+	}
+}
+
+func TestWebAuth(t *testing.T) {
+	home := t.TempDir()
+	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 1, TotalTokens: 1})
+	handler, err := newHandler(cliOptions{vibeHome: home, authToken: "secret"}, PriceTable{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// No credentials: 401 with a challenge, on every route.
+	for _, path := range []string{"/", "/static/style.css", "/session/root-a", "/export?format=csv"} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s without credentials: status = %d, want 401", path, resp.StatusCode)
+		}
+		if !strings.Contains(resp.Header.Get("WWW-Authenticate"), "Basic") {
+			t.Errorf("%s: missing WWW-Authenticate challenge", path)
+		}
+	}
+
+	do := func(user, pass, path string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth(user, pass)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := do("vibe", "wrong", "/"); code != http.StatusUnauthorized {
+		t.Errorf("wrong password: status = %d, want 401", code)
+	}
+	if code := do("admin", "secret", "/"); code != http.StatusUnauthorized {
+		t.Errorf("wrong username: status = %d, want 401", code)
+	}
+	if code := do("vibe", "secret", "/"); code != http.StatusOK {
+		t.Errorf("correct credentials: status = %d, want 200", code)
+	}
+	if code := do("vibe", "secret", "/session/root-a"); code != http.StatusOK {
+		t.Errorf("detail page with credentials: status = %d, want 200", code)
 	}
 }
