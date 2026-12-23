@@ -5,7 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 )
+
+// priceStaleAfter is how old a prices file may be before loadPrices warns
+// that the numbers may be out of date.
+const priceStaleAfter = 30 * 24 * time.Hour
 
 // Price is a cost in USD per one million tokens. Cached input tokens are
 // billed at the CachedInput rate instead of the Input rate.
@@ -113,5 +118,11 @@ func loadPrices(path string, required bool) (PriceTable, string, []string, error
 	for name, p := range override.Models {
 		table.Models[name] = mergePrice(table.priceFor(name), p)
 	}
-	return table, path, nil, nil
+	var warnings []string
+	if info, err := os.Stat(path); err == nil {
+		if age := time.Since(info.ModTime()); age > priceStaleAfter {
+			warnings = append(warnings, fmt.Sprintf("prices file %s was last modified %d days ago; verify prices are current", path, int(age.Hours()/24)))
+		}
+	}
+	return table, path, warnings, nil
 }

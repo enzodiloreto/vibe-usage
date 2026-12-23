@@ -148,8 +148,13 @@ func (u *tokenUsageSnakeJSON) usage() Usage {
 	}
 }
 
+// supportedListingVersion is the newest listing-summary.json schema version
+// this tool understands; newer versions produce a warning.
+const supportedListingVersion = 1
+
 type listingFile struct {
-	Entry struct {
+	SummaryVersion int `json:"summary_version"`
+	Entry          struct {
 		Session struct {
 			ID              string `json:"id"`
 			ParentSessionID string `json:"parentSessionId"`
@@ -316,6 +321,13 @@ func readSessionDir(dir string, listingStamp, metaStamp, breakdownStamp fileStam
 	var listing *Session
 	listingPath := filepath.Join(dir, "listing-summary.json")
 	if data, err := os.ReadFile(listingPath); err == nil {
+		var header struct {
+			SummaryVersion int `json:"summary_version"`
+		}
+		if err := json.Unmarshal(data, &header); err == nil &&
+			header.SummaryVersion > supportedListingVersion {
+			result.warnings = append(result.warnings, fmt.Sprintf("%s: unknown summary_version %d (this tool supports up to %d); fields may be misread", listingPath, header.SummaryVersion, supportedListingVersion))
+		}
 		if session, err := parseListingSummary(data, base, listingStamp.modTime); err == nil {
 			listing = &session
 		} else {
@@ -363,7 +375,25 @@ func readSessionDir(dir string, listingStamp, metaStamp, breakdownStamp fileStam
 	}
 
 	result.session.Source = result.source
+	result.warnings = append(result.warnings, sanityWarnings(result.session)...)
 	return result
+}
+
+// sanityWarnings flags impossible or inconsistent token counters so bad data
+// surfaces as a warning instead of being silently summed.
+func sanityWarnings(s Session) []string {
+	var warnings []string
+	u := s.Usage
+	if u.InputTokens < 0 || u.OutputTokens < 0 || u.TotalTokens < 0 || u.CachedInputTokens < 0 {
+		warnings = append(warnings, fmt.Sprintf("session %s: negative token count in %s", s.ID, s.Source))
+	}
+	if u.CachedInputTokens > u.InputTokens {
+		warnings = append(warnings, fmt.Sprintf("session %s: cached input tokens (%s) exceed input tokens (%s)", s.ID, formatInt(u.CachedInputTokens), formatInt(u.InputTokens)))
+	}
+	if u.TotalTokens != 0 && u.TotalTokens != u.InputTokens+u.OutputTokens {
+		warnings = append(warnings, fmt.Sprintf("session %s: total tokens (%s) differ from input + output (%s)", s.ID, formatInt(u.TotalTokens), formatInt(u.InputTokens+u.OutputTokens)))
+	}
+	return warnings
 }
 
 // mergeSession fills the empty fields of dst from src, the non-primary source.
@@ -613,8 +643,28 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 	})
 
 	if opts.Cost {
+		var noModel int
+		var noModelTokens int64
+		missingModels := map[string]int{}
 		for i := range selected {
 			selected[i].CostUSD = costFor(selected[i].Usage, opts.Prices.priceFor(selected[i].Model))
+			if selected[i].Model == "" {
+				noModel++
+				noModelTokens += selected[i].Usage.TotalTokens
+			} else if _, ok := opts.Prices.Models[selected[i].Model]; !ok {
+				missingModels[selected[i].Model]++
+			}
+		}
+		if noModel > 0 {
+			allWarnings = append(allWarnings, fmt.Sprintf("%d session(s) (%s tokens) have no model; priced at the default rate", noModel, formatInt(noModelTokens)))
+		}
+		if len(missingModels) > 0 {
+			names := make([]string, 0, len(missingModels))
+			for name := range missingModels {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			allWarnings = append(allWarnings, fmt.Sprintf("model(s) %s missing from the price table; priced at the default rate", strings.Join(names, ", ")))
 		}
 	}
 

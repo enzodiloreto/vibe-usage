@@ -135,7 +135,8 @@ func TestLoadSessionsCache(t *testing.T) {
 	}
 
 	// Rewrite the file with different content of the same size and restore the
-	// mtime: the cache should serve the stale entry.
+	// mtime: the cache should serve the stale entry. The new counters stay
+	// internally consistent (100 + 99 = 199) so no sanity warning fires.
 	path := filepath.Join(home, "logs", "session", "unified", "root-a", "listing-summary.json")
 	info, err := os.Stat(path)
 	if err != nil {
@@ -145,9 +146,10 @@ func TestLoadSessionsCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated := bytes.Replace(data, []byte(`"inputTokens":100`), []byte(`"inputTokens":999`), 1)
+	updated := bytes.Replace(data, []byte(`"outputTokens":20`), []byte(`"outputTokens":99`), 1)
+	updated = bytes.Replace(updated, []byte(`"totalTokens":120`), []byte(`"totalTokens":199`), 1)
 	if bytes.Equal(data, updated) {
-		t.Fatal("test setup: failed to rewrite inputTokens")
+		t.Fatal("test setup: failed to rewrite usage counters")
 	}
 	if err := os.WriteFile(path, updated, 0o600); err != nil {
 		t.Fatal(err)
@@ -160,7 +162,7 @@ func TestLoadSessionsCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sessions) != 1 || sessions[0].Usage.InputTokens != 100 {
+	if len(sessions) != 1 || sessions[0].Usage.OutputTokens != 20 {
 		t.Fatalf("cache should have served the stale entry, got %+v", sessions)
 	}
 
@@ -176,7 +178,7 @@ func TestLoadSessionsCache(t *testing.T) {
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
 	}
-	if len(sessions) != 1 || sessions[0].Usage.InputTokens != 999 {
+	if len(sessions) != 1 || sessions[0].Usage.OutputTokens != 99 || sessions[0].Usage.TotalTokens != 199 {
 		t.Fatalf("cache should have reloaded, got %+v", sessions)
 	}
 }
