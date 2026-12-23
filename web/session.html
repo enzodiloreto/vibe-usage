@@ -30,11 +30,38 @@
         <table class="details">
           <tbody>
             {{range .Details}}
-            <tr><th scope="row">{{.Field}}</th><td>{{.Value}}</td></tr>
+            <tr><th scope="row">{{.Field}}</th><td>{{if .Link}}<a href="{{.Link}}">{{.Value}}</a>{{else}}{{.Value}}{{end}}</td></tr>
             {{end}}
           </tbody>
         </table>
       </div>
+      {{if .Children}}
+      <h2>Subagent sessions ({{len .Children}})</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Session</th>
+              <th scope="col">Title</th>
+              <th scope="col">Status</th>
+              <th scope="col" class="num">Total</th>
+              {{if .CostEnabled}}<th scope="col" class="num">Cost</th>{{end}}
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Children}}
+            <tr>
+              <td><a class="row-link" href="{{.DetailURL}}"><code title="{{.ID}}">{{.IDShort}}</code></a></td>
+              <td class="cell-title" title="{{.Title}}">{{.Title}}</td>
+              <td>{{.Status}}</td>
+              <td class="num">{{.Total}}</td>
+              {{if $.CostEnabled}}<td class="num">{{.Cost}}</td>{{end}}
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{end}}
       {{if .BreakdownRows}}
       <h2>Context breakdown</h2>
       <div class="table-wrap">

@@ -77,6 +77,21 @@
         <span>Click a column header to sort &middot; click a session row for details</span>
         <span>Export: <a href="{{.ExportURL "csv"}}">CSV</a> &middot; <a href="{{.ExportURL "json"}}">JSON</a></span>
       </div>
+      {{if .Trend}}
+      <section class="trend-section" aria-label="Daily token trend">
+        <h2>Daily trend</h2>
+        <div class="trend">
+          {{range .Trend}}
+          <div class="trend-col" title="{{.Day}}: {{.Total}} tokens">
+            <span class="trend-value">{{.TotalShort}}</span>
+            <div class="trend-bar-wrap"><div class="trend-bar" style="{{.BarStyle}}"></div></div>
+            <span class="trend-day">{{.DayShort}}</span>
+          </div>
+          {{end}}
+        </div>
+        <p class="meta">By each session's last-active day; counters are cumulative over session lifetime.</p>
+      </section>
+      {{end}}
       {{if .Grouping}}
         {{if .Groups}}
         <div class="table-wrap">
@@ -148,6 +163,15 @@
             </tbody>
           </table>
         </div>
+        {{if .Pager}}
+        <nav class="pager" aria-label="Pagination">
+          <span>Page {{.Pager.Page}} of {{.Pager.Pages}} &middot; {{.Pager.Total}} sessions</span>
+          <span class="pager-links">
+            {{if .Pager.PrevURL}}<a href="{{.Pager.PrevURL}}">&larr; Prev</a>{{end}}
+            {{if .Pager.NextURL}}<a href="{{.Pager.NextURL}}">Next &rarr;</a>{{end}}
+          </span>
+        </nav>
+        {{end}}
         {{else}}
         <p class="empty">No sessions match the current filters.</p>
         {{end}}

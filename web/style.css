@@ -526,6 +526,97 @@ footer {
   margin-block-start: 2rem;
 }
 
+/* Pagination */
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin-block: 0.75rem;
+}
+
+.pager-links {
+  display: inline-flex;
+  gap: 1rem;
+}
+
+.pager a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.pager a:hover {
+  text-decoration: underline;
+}
+
+/* Daily trend chart (CSS only) */
+.trend-section {
+  margin-block-end: 1rem;
+}
+
+.trend-section h2 {
+  margin-block-start: 0;
+}
+
+.trend {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  height: 180px;
+  padding: 0.75rem 1rem 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  overflow-x: auto;
+}
+
+.trend-col {
+  flex: 1 0 auto;
+  min-width: 2.5rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-height: 0;
+}
+
+.trend-value {
+  font-size: 0.68rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.trend-bar-wrap {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  min-height: 0;
+}
+
+.trend-bar {
+  width: min(48px, 80%);
+  background: linear-gradient(180deg, var(--accent), color-mix(in oklab, var(--accent) 45%, transparent));
+  border-radius: 4px 4px 0 0;
+  min-height: 3px;
+}
+
+.trend-day {
+  font-size: 0.68rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.trend-section .meta {
+  margin-block-start: 0.4rem;
+}
+
 /* Responsive column collapse: secondary columns drop out as space shrinks,
    so the table fits instead of scrolling sideways. */
 @media (max-width: 1100px) {

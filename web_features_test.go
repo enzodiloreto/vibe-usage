@@ -266,3 +266,108 @@ func TestWebExportLinksPresent(t *testing.T) {
 		t.Errorf("export links should offer csv and json")
 	}
 }
+
+func TestWebSessionDetailChildren(t *testing.T) {
+	home := t.TempDir()
+	writeListingFull(t, home, "root", "root", "", "Root session", Usage{InputTokens: 100, TotalTokens: 100}, 0)
+	writeListingFull(t, home, "child-1", "child-1", "root", "Child one", Usage{InputTokens: 40, TotalTokens: 40}, 0)
+	writeListingFull(t, home, "child-2", "child-2", "root", "Child two", Usage{InputTokens: 60, TotalTokens: 60}, 0)
+	srv := newTestWebServer(t, home)
+
+	code, body := get(t, srv.URL+"/session/root")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	for _, want := range []string{"Subagent sessions (2)", "Child one", "Child two", "/session/child-1", "/session/child-2"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("root detail missing %q", want)
+		}
+	}
+
+	// The child's page links back to its parent and root.
+	_, body = get(t, srv.URL+"/session/child-1")
+	if !strings.Contains(body, `href="/session/root"`) {
+		t.Errorf("child detail should link to its parent/root:\n%s", body)
+	}
+	if strings.Contains(body, "Subagent sessions") {
+		t.Errorf("child without children should not show the section")
+	}
+}
+
+func TestWebPagination(t *testing.T) {
+	home := t.TempDir()
+	for i, id := range []string{"s1", "s2", "s3", "s4", "s5"} {
+		n := int64((i + 1) * 100)
+		writeListing(t, home, id, id, "", Usage{InputTokens: n, TotalTokens: n})
+	}
+	srv := newTestWebServer(t, home)
+
+	// Default order is total descending: s5, s4, s3, s2, s1.
+	_, body := get(t, srv.URL+"/?top=2&page=1")
+	if !strings.Contains(body, "Page 1 of 3") || !strings.Contains(body, "5 sessions") {
+		t.Errorf("pager info missing:\n%s", body)
+	}
+	if !strings.Contains(body, "/session/s5") || !strings.Contains(body, "/session/s4") {
+		t.Errorf("page 1 should show s5 and s4")
+	}
+	if strings.Contains(body, "/session/s3") {
+		t.Errorf("page 1 should not show s3")
+	}
+
+	_, body = get(t, srv.URL+"/?top=2&page=2")
+	if !strings.Contains(body, "Page 2 of 3") {
+		t.Errorf("page 2 info missing")
+	}
+	if !strings.Contains(body, "/session/s3") || !strings.Contains(body, "/session/s2") {
+		t.Errorf("page 2 should show s3 and s2")
+	}
+	if !strings.Contains(body, "page=1") || !strings.Contains(body, "page=3") {
+		t.Errorf("prev/next links missing:\n%s", body)
+	}
+
+	// Out-of-range pages clamp to the last page.
+	_, body = get(t, srv.URL+"/?top=2&page=99")
+	if !strings.Contains(body, "Page 3 of 3") || !strings.Contains(body, "/session/s1") {
+		t.Errorf("page clamping wrong:\n%s", body)
+	}
+
+	// No row limit → no pager.
+	_, body = get(t, srv.URL+"/")
+	if strings.Contains(body, "Page 1 of") {
+		t.Errorf("pager should be absent without a row limit")
+	}
+}
+
+func TestWebTrend(t *testing.T) {
+	home := t.TempDir()
+	day1 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC).UnixMilli()
+	day2 := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC).UnixMilli()
+	day3 := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC).UnixMilli()
+	writeListingFull(t, home, "s1", "s1", "", "One", Usage{InputTokens: 100, TotalTokens: 100}, day1)
+	writeListingFull(t, home, "s2", "s2", "", "Two", Usage{InputTokens: 300, TotalTokens: 300}, day2)
+	writeListingFull(t, home, "s3", "s3", "", "Three", Usage{InputTokens: 200, TotalTokens: 200}, day3)
+	srv := newTestWebServer(t, home)
+
+	// The trend appears on the plain dashboard and respects filters.
+	_, body := get(t, srv.URL+"/")
+	for _, want := range []string{"Daily trend", `trend-day">12-20<`, `trend-day">12-22<`, `trend-day">12-23<`, "trend-bar", "height:100.0%"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("trend missing %q", want)
+		}
+	}
+
+	// The by-day view shows the trend plus the grouped table.
+	_, body = get(t, srv.URL+"/?group=day")
+	if !strings.Contains(body, "Daily trend") || !strings.Contains(body, ">Day<span") {
+		t.Errorf("by-day view should show trend and table")
+	}
+
+	// Filters apply to the trend too.
+	_, body = get(t, srv.URL+"/?q=Two")
+	if strings.Contains(body, `trend-day">12-20<`) || strings.Contains(body, `trend-day">12-23<`) {
+		t.Errorf("trend should respect the title filter:\n%s", body)
+	}
+	if !strings.Contains(body, `trend-day">12-22<`) {
+		t.Errorf("trend should keep the matching day")
+	}
+}

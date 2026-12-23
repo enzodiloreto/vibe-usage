@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +71,32 @@ type groupRow struct {
 	BarStyle template.CSS
 }
 
+type childRow struct {
+	ID        string
+	IDShort   string
+	Title     string
+	Status    string
+	Total     string
+	Cost      string
+	DetailURL string
+}
+
+type trendCol struct {
+	Day        string
+	DayShort   string
+	Total      string
+	TotalShort string
+	BarStyle   template.CSS
+}
+
+type pagerInfo struct {
+	Page    int
+	Pages   int
+	Total   int
+	PrevURL string
+	NextURL string
+}
+
 type filterValues struct {
 	Session  string
 	Project  string
@@ -104,6 +131,8 @@ type indexData struct {
 	Query          url.Values
 	Sort           string
 	Dir            string
+	Pager          *pagerInfo
+	Trend          []trendCol
 }
 
 // SortURL builds a dashboard URL that sorts by field, toggling the direction
@@ -168,6 +197,7 @@ type sessionData struct {
 	ThemeAttr      string
 	Path           string
 	BackURL        string
+	Children       []childRow
 	RefreshSeconds int // always 0 on detail pages; required by the shared head template
 }
 
@@ -179,6 +209,8 @@ type requestSpec struct {
 	rawQuery string
 	query    url.Values
 	dir      string
+	pageSize int
+	page     int
 }
 
 func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Handler, error) {
@@ -383,9 +415,13 @@ func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 	case "week":
 		since = now.Add(-7 * 24 * time.Hour)
 	}
-	top, err := strconv.Atoi(filters.Top)
-	if err != nil || top < 0 {
-		top = 0
+	pageSize, err := strconv.Atoi(filters.Top)
+	if err != nil || pageSize < 0 {
+		pageSize = 0
+	}
+	page, err := strconv.Atoi(q.Get("page"))
+	if err != nil || page < 1 {
+		page = 1
 	}
 	refresh, err := strconv.Atoi(filters.Refresh)
 	if err != nil || refresh < 0 {
@@ -405,6 +441,8 @@ func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 		rawQuery: r.URL.RawQuery,
 		query:    q,
 		dir:      dir,
+		pageSize: pageSize,
+		page:     page,
 		options: ReportOptions{
 			Session:         filters.Session,
 			RootsOnly:       filters.Roots,
@@ -412,7 +450,6 @@ func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 			TitleQuery:      filters.Title,
 			IncludeArchived: filters.Archived,
 			Since:           since,
-			Top:             top,
 			GroupBy:         filters.Group,
 			Sort:            sortField,
 			Desc:            dir == "desc",
@@ -454,6 +491,7 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := buildIndexData(report, spec, now)
+	data.Trend = ws.buildTrend(report, spec, sessions, now)
 	data.Theme = theme
 	data.ThemeMeta = themeMeta(theme)
 	data.ThemeAttr = themeAttr(theme)
@@ -466,7 +504,6 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 // always cover the full filtered set, ignoring any row limit.
 func (ws *webServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	spec := ws.parseRequest(r)
-	spec.options.Top = 0
 
 	sessions, loadWarnings, err := loadSessions(ws.opts.vibeHome)
 	if err != nil {
@@ -531,7 +568,7 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	if ws.opts.cost {
 		costUSD = costFor(s.Usage, ws.prices.priceFor(s.Model))
 	}
-	ws.render(w, http.StatusOK, "session.html", buildSessionData(s, ws.opts.cost, costUSD, ws.priceSource, r, theme))
+	ws.render(w, http.StatusOK, "session.html", buildSessionData(s, sessions, ws.opts.cost, costUSD, ws.priceSource, ws.prices, r, theme))
 }
 
 func (ws *webServer) render(w http.ResponseWriter, status int, name string, data any) {
@@ -582,15 +619,33 @@ func buildIndexData(report Report, spec requestSpec, now time.Time) indexData {
 		data.GroupLabel = map[string]string{"model": "Model", "project": "Project", "day": "Day"}[report.Scope.GroupBy]
 		data.Groups = buildGroupRows(report)
 	} else {
-		data.Sessions = buildSessionRows(report, spec.rawQuery)
+		rows := report.Sessions
+		if spec.pageSize > 0 && len(rows) > spec.pageSize {
+			pages := (len(rows) + spec.pageSize - 1) / spec.pageSize
+			page := spec.page
+			if page < 1 {
+				page = 1
+			}
+			if page > pages {
+				page = pages
+			}
+			start := (page - 1) * spec.pageSize
+			end := start + spec.pageSize
+			if end > len(rows) {
+				end = len(rows)
+			}
+			data.Pager = buildPager(spec, page, pages, len(rows))
+			rows = rows[start:end]
+		}
+		data.Sessions = buildSessionRows(report, spec.rawQuery, rows)
 	}
 	return data
 }
 
-func buildSessionRows(report Report, rawQuery string) []sessionRow {
+func buildSessionRows(report Report, rawQuery string, list []Session) []sessionRow {
 	maxTotal := maxSessionTotal(report.Sessions)
-	rows := make([]sessionRow, 0, len(report.Sessions))
-	for _, s := range report.Sessions {
+	rows := make([]sessionRow, 0, len(list))
+	for _, s := range list {
 		project := orDash(s.WorkingDirectory)
 		detailURL := "/session/" + url.PathEscape(s.ID)
 		if rawQuery != "" {
@@ -649,7 +704,7 @@ func buildGroupRows(report Report) []groupRow {
 	return rows
 }
 
-func buildSessionData(s Session, costEnabled bool, costUSD float64, priceSource string, r *http.Request, theme string) sessionData {
+func buildSessionData(s Session, all []Session, costEnabled bool, costUSD float64, priceSource string, prices PriceTable, r *http.Request, theme string) sessionData {
 	heading := s.Title
 	if heading == "" {
 		heading = s.ID
@@ -689,8 +744,8 @@ func buildSessionData(s Session, costEnabled bool, costUSD float64, priceSource 
 		{Field: "Status", Value: orDash(s.Status)},
 		{Field: "Model", Value: orDash(s.Model)},
 		{Field: "Project", Value: orDash(s.WorkingDirectory)},
-		{Field: "Root session", Value: orDash(s.RootID)},
-		{Field: "Parent session", Value: orDash(s.ParentID)},
+		{Field: "Root session", Value: orDash(s.RootID), Link: rootLink(s, r.URL.RawQuery)},
+		{Field: "Parent session", Value: orDash(s.ParentID), Link: sessionLink(s.ParentID, r.URL.RawQuery)},
 		{Field: "Created", Value: formatTime(s.CreatedAt)},
 		{Field: "Last active", Value: formatTime(s.LastActive)},
 		{Field: "Source file", Value: s.Source},
@@ -706,6 +761,17 @@ func buildSessionData(s Session, costEnabled bool, costUSD float64, priceSource 
 			{Name: "skills", Tokens: formatInt(b.Skills), Share: shareOf(b.Skills, total)},
 			{Name: "conversation", Tokens: formatInt(b.Conversation), Share: shareOf(b.Conversation, total)},
 		}
+	}
+
+	var children []Session
+	for _, other := range all {
+		if other.ID != s.ID && other.ParentID == s.ID {
+			children = append(children, other)
+		}
+	}
+	if len(children) > 0 {
+		sortSessions(children, "total", true)
+		data.Children = buildChildRows(children, costEnabled, prices, r.URL.RawQuery)
 	}
 	return data
 }
@@ -771,4 +837,114 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// sessionLink builds a detail-page URL, preserving the dashboard query.
+func sessionLink(id, rawQuery string) string {
+	if id == "" {
+		return ""
+	}
+	link := "/session/" + url.PathEscape(id)
+	if rawQuery != "" {
+		link += "?" + rawQuery
+	}
+	return link
+}
+
+func rootLink(s Session, rawQuery string) string {
+	if s.RootID == "" || s.RootID == s.ID {
+		return ""
+	}
+	return sessionLink(s.RootID, rawQuery)
+}
+
+func buildChildRows(children []Session, costEnabled bool, prices PriceTable, rawQuery string) []childRow {
+	rows := make([]childRow, 0, len(children))
+	for _, c := range children {
+		row := childRow{
+			ID:        c.ID,
+			IDShort:   truncate(c.ID, 14),
+			Title:     orDash(c.Title),
+			Status:    orDash(c.Status),
+			Total:     formatInt(c.Usage.TotalTokens),
+			DetailURL: sessionLink(c.ID, rawQuery),
+		}
+		if costEnabled {
+			row.Cost = fmt.Sprintf("$%.2f", costFor(c.Usage, prices.priceFor(c.Model)))
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func buildPager(spec requestSpec, page, pages, total int) *pagerInfo {
+	p := &pagerInfo{Page: page, Pages: pages, Total: total}
+	if page > 1 {
+		q := cloneValues(spec.query)
+		q.Set("page", strconv.Itoa(page-1))
+		p.PrevURL = "/?" + q.Encode()
+	}
+	if page < pages {
+		q := cloneValues(spec.query)
+		q.Set("page", strconv.Itoa(page+1))
+		p.NextURL = "/?" + q.Encode()
+	}
+	return p
+}
+
+// buildTrend returns the daily trend for the dashboard: the by-day grouping
+// of the current filters, or a second report grouped by day when the main
+// view is grouped differently.
+func (ws *webServer) buildTrend(main Report, spec requestSpec, sessions []Session, now time.Time) []trendCol {
+	if spec.filters.Group == "day" {
+		return buildTrendCols(main)
+	}
+	options := spec.options
+	options.GroupBy = "day"
+	options.Sort = ""
+	options.Desc = false
+	trendReport, err := buildReport(ws.opts.vibeHome, sessions, nil, options, now)
+	if err != nil {
+		return nil
+	}
+	return buildTrendCols(trendReport)
+}
+
+func buildTrendCols(report Report) []trendCol {
+	groups := append([]Group(nil), report.Groups...)
+	sort.Slice(groups, func(i, j int) bool { return groups[i].Key < groups[j].Key })
+	var max int64
+	for _, g := range groups {
+		if g.Usage.TotalTokens > max {
+			max = g.Usage.TotalTokens
+		}
+	}
+	cols := make([]trendCol, 0, len(groups))
+	for _, g := range groups {
+		if g.Key == "(unknown)" {
+			continue // undated sessions have no place on a day axis
+		}
+		pct := 0.0
+		if max > 0 && g.Usage.TotalTokens > 0 {
+			pct = 100 * float64(g.Usage.TotalTokens) / float64(max)
+			if pct < 2 {
+				pct = 2 // keep tiny days visible
+			}
+		}
+		cols = append(cols, trendCol{
+			Day:        g.Key,
+			DayShort:   dayShort(g.Key),
+			Total:      formatInt(g.Usage.TotalTokens),
+			TotalShort: formatCompact(g.Usage.TotalTokens),
+			BarStyle:   template.CSS(fmt.Sprintf("height:%.1f%%", pct)),
+		})
+	}
+	return cols
+}
+
+func dayShort(key string) string {
+	if len(key) >= 10 {
+		return key[5:] // 2026-12-23 → 12-23
+	}
+	return key
 }
