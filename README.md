@@ -129,6 +129,10 @@ stylesheet are embedded in the binary via `go:embed`. It offers:
 - a **theme switch** (System / Light / Dark) in the header, persisted in a
   cookie via a small POST form — no JavaScript; System follows the OS setting
 - CSS bar charts in the Total column (decorative; the numbers are also text)
+- the table fits the screen: long text cells ellipsize and secondary columns
+  (context, status, model, project, input/output, share) collapse
+  responsively as the window narrows, with the wrapper scrolling only as a
+  last resort
 - light/dark themes via `color-scheme` + `light-dark()`; the manual override
   sets `data-theme` on `<html>`, which switches every token at once
 - optional auto-refresh through the Refresh select (a `<meta refresh>` tag,

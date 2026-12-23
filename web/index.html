@@ -77,11 +77,11 @@
             <thead>
               <tr>
                 <th scope="col">{{.GroupLabel}}</th>
-                <th scope="col" class="num">Sessions</th>
-                <th scope="col" class="num">Input</th>
-                <th scope="col" class="num">Output</th>
+                <th scope="col" class="num col-sessions">Sessions</th>
+                <th scope="col" class="num col-input">Input</th>
+                <th scope="col" class="num col-output">Output</th>
                 <th scope="col" class="num">Total</th>
-                <th scope="col" class="num">Share</th>
+                <th scope="col" class="num col-share">Share</th>
                 {{if .CostEnabled}}<th scope="col" class="num">Cost</th>{{end}}
               </tr>
             </thead>
@@ -89,11 +89,11 @@
               {{range .Groups}}
               <tr>
                 <td>{{.Key}}</td>
-                <td class="num">{{.Sessions}}</td>
-                <td class="num">{{.Input}}</td>
-                <td class="num">{{.Output}}</td>
+                <td class="num col-sessions">{{.Sessions}}</td>
+                <td class="num col-input">{{.Input}}</td>
+                <td class="num col-output">{{.Output}}</td>
                 <td class="num bar-cell"><span class="bar" style="{{.BarStyle}}" aria-hidden="true"></span><span class="bar-label">{{.Total}}</span></td>
-                <td class="num">{{.Share}}</td>
+                <td class="num col-share">{{.Share}}</td>
                 {{if $.CostEnabled}}<td class="num">{{.Cost}}</td>{{end}}
               </tr>
               {{end}}
@@ -111,14 +111,14 @@
               <tr>
                 <th scope="col">Session</th>
                 <th scope="col">Title</th>
-                <th scope="col">Status</th>
-                <th scope="col">Model</th>
-                <th scope="col">Project</th>
-                <th scope="col" class="num">Context</th>
-                <th scope="col" class="num">Input</th>
-                <th scope="col" class="num">Output</th>
+                <th scope="col" class="col-status">Status</th>
+                <th scope="col" class="col-model">Model</th>
+                <th scope="col" class="col-project">Project</th>
+                <th scope="col" class="num col-context">Context</th>
+                <th scope="col" class="num col-input">Input</th>
+                <th scope="col" class="num col-output">Output</th>
                 <th scope="col" class="num">Total</th>
-                <th scope="col" class="num">Share</th>
+                <th scope="col" class="num col-share">Share</th>
                 {{if .CostEnabled}}<th scope="col" class="num">Cost</th>{{end}}
               </tr>
             </thead>
@@ -126,15 +126,15 @@
               {{range .Sessions}}
               <tr>
                 <td><a class="row-link" href="{{.DetailURL}}"><code title="{{.ID}}">{{.IDShort}}</code></a></td>
-                <td>{{.Title}}</td>
-                <td>{{.Status}}</td>
-                <td>{{.Model}}</td>
-                <td title="{{.Project}}">{{.ProjectShort}}</td>
-                <td class="num">{{.Context}}</td>
-                <td class="num">{{.Input}}</td>
-                <td class="num">{{.Output}}</td>
+                <td class="cell-title" title="{{.Title}}">{{.Title}}</td>
+                <td class="col-status">{{.Status}}</td>
+                <td class="col-model">{{.Model}}</td>
+                <td class="col-project cell-project" title="{{.Project}}">{{.ProjectShort}}</td>
+                <td class="num col-context">{{.Context}}</td>
+                <td class="num col-input">{{.Input}}</td>
+                <td class="num col-output">{{.Output}}</td>
                 <td class="num bar-cell"><span class="bar" style="{{.BarStyle}}" aria-hidden="true"></span><span class="bar-label">{{.Total}}</span></td>
-                <td class="num">{{.Share}}</td>
+                <td class="num col-share">{{.Share}}</td>
                 {{if $.CostEnabled}}<td class="num">{{.Cost}}</td>{{end}}
               </tr>
               {{end}}

@@ -1,72 +1,114 @@
 /* vibe-usage web UI — hand-written CSS, no frameworks, no JavaScript.
-   Themes: color-scheme on :root adapts native controls, and light-dark()
-   picks token values (Baseline widely available since 2024-05). The server
-   sets data-theme="light|dark" on <html> from a cookie for the manual
-   override; with no attribute the OS setting applies. Because light-dark()
-   follows the computed color-scheme, the overrides below switch every token
-   at once. */
+   Theming uses explicit token blocks per state (light default, OS dark via
+   media query, manual override via data-theme on <html> from the theme
+   cookie) instead of light-dark() inside custom properties, so the manual
+   toggle is deterministic in every browser. color-scheme keeps native
+   controls, scrollbars, and the initial canvas in sync with the theme. */
 
 :root {
   color-scheme: light dark;
   accent-color: var(--accent);
 
-  /* Raw palette, kept separate so tokens can combine them. */
-  --bg-light: #f4f5f7;
-  --bg-dark: #14161a;
+  /* Raw palette. */
+  --bg-light: #f5f6f8;
+  --bg-dark: #0f1115;
   --surface-light: #ffffff;
-  --surface-dark: #1d2026;
-  --hover-light: #eef0f3;
-  --hover-dark: #262b33;
+  --surface-dark: #171a21;
+  --hover-light: #eef0f4;
+  --hover-dark: #212630;
   --text-light: #1c1e21;
-  --text-dark: #e8eaed;
+  --text-dark: #e6e8ec;
   --muted-light: #5f6368;
-  --muted-dark: #9aa0a6;
-  --border-light: #d7dae0;       /* decorative separators */
-  --border-dark: #3a3f47;
+  --muted-dark: #9aa3af;
+  --border-light: #e2e5ea;       /* decorative separators */
+  --border-dark: #2c323d;
   --input-border-light: #7d838a; /* 3:1+ against the surface (WCAG 1.4.11) */
   --input-border-dark: #67707c;
-  --accent-light: #3b5bdb;
-  --accent-dark: #91a7ff;
+  --accent-light: #4f46e5;
+  --accent-dark: #a5b4fc;
   --on-accent-light: #ffffff;
-  --on-accent-dark: #10131a;
-  --bar-light: #dbe4ff;
-  --bar-dark: #2b3a67;
-  --code-bg-light: #eceef1;
-  --code-bg-dark: #2a2f37;
-  --warning-bg-light: #fff4e0;
-  --warning-bg-dark: #3a2f14;
+  --on-accent-dark: #1e1b4b;
+  --bar-light: #e0e7ff;
+  --bar-dark: #2e3a5c;
+  --code-bg-light: #eef0f3;
+  --code-bg-dark: #232833;
+  --warning-bg-light: #fff6e5;
+  --warning-bg-dark: #362c15;
   --warning-border-light: #b07d2a;
   --warning-border-dark: #a8842c;
   --error-bg-light: #fdecec;
-  --error-bg-dark: #3d1d1f;
+  --error-bg-dark: #3a1d20;
   --error-border-light: #c53b3b;
   --error-border-dark: #a94442;
+  --shadow-light: 0 1px 2px rgb(16 24 40 / 0.05), 0 4px 14px rgb(16 24 40 / 0.06);
+  --shadow-dark: 0 1px 2px rgb(0 0 0 / 0.5), 0 4px 14px rgb(0 0 0 / 0.35);
 
-  /* Semantic tokens. */
-  --bg: light-dark(var(--bg-light), var(--bg-dark));
-  --surface: light-dark(var(--surface-light), var(--surface-dark));
-  --hover: light-dark(var(--hover-light), var(--hover-dark));
-  --text: light-dark(var(--text-light), var(--text-dark));
-  --muted: light-dark(var(--muted-light), var(--muted-dark));
-  --border: light-dark(var(--border-light), var(--border-dark));
-  --input-border: light-dark(var(--input-border-light), var(--input-border-dark));
-  --accent: light-dark(var(--accent-light), var(--accent-dark));
-  --on-accent: light-dark(var(--on-accent-light), var(--on-accent-dark));
-  --bar: light-dark(var(--bar-light), var(--bar-dark));
-  --code-bg: light-dark(var(--code-bg-light), var(--code-bg-dark));
-  --warning-bg: light-dark(var(--warning-bg-light), var(--warning-bg-dark));
-  --warning-border: light-dark(var(--warning-border-light), var(--warning-border-dark));
-  --error-bg: light-dark(var(--error-bg-light), var(--error-bg-dark));
-  --error-border: light-dark(var(--error-border-light), var(--error-border-dark));
+  /* Semantic tokens — light defaults. */
+  --bg: var(--bg-light);
+  --surface: var(--surface-light);
+  --hover: var(--hover-light);
+  --text: var(--text-light);
+  --muted: var(--muted-light);
+  --border: var(--border-light);
+  --input-border: var(--input-border-light);
+  --accent: var(--accent-light);
+  --on-accent: var(--on-accent-light);
+  --bar: var(--bar-light);
+  --code-bg: var(--code-bg-light);
+  --warning-bg: var(--warning-bg-light);
+  --warning-border: var(--warning-border-light);
+  --error-bg: var(--error-bg-light);
+  --error-border: var(--error-border-light);
+  --shadow: var(--shadow-light);
 }
 
-/* Manual theme override (cookie-backed, set by POST /theme). */
-:root[data-theme="light"] {
-  color-scheme: light;
+/* System dark, unless the user explicitly picked light. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: var(--bg-dark);
+    --surface: var(--surface-dark);
+    --hover: var(--hover-dark);
+    --text: var(--text-dark);
+    --muted: var(--muted-dark);
+    --border: var(--border-dark);
+    --input-border: var(--input-border-dark);
+    --accent: var(--accent-dark);
+    --on-accent: var(--on-accent-dark);
+    --bar: var(--bar-dark);
+    --code-bg: var(--code-bg-dark);
+    --warning-bg: var(--warning-bg-dark);
+    --warning-border: var(--warning-border-dark);
+    --error-bg: var(--error-bg-dark);
+    --error-border: var(--error-border-dark);
+    --shadow: var(--shadow-dark);
+  }
 }
 
+/* Manual override from the theme cookie (POST /theme). Kept in sync with the
+   media block above; placed after it so it wins specificity ties. */
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --bg: var(--bg-dark);
+  --surface: var(--surface-dark);
+  --hover: var(--hover-dark);
+  --text: var(--text-dark);
+  --muted: var(--muted-dark);
+  --border: var(--border-dark);
+  --input-border: var(--input-border-dark);
+  --accent: var(--accent-dark);
+  --on-accent: var(--on-accent-dark);
+  --bar: var(--bar-dark);
+  --code-bg: var(--code-bg-dark);
+  --warning-bg: var(--warning-bg-dark);
+  --warning-border: var(--warning-border-dark);
+  --error-bg: var(--error-bg-dark);
+  --error-border: var(--error-border-dark);
+  --shadow: var(--shadow-dark);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
 }
 
 body {
@@ -75,7 +117,14 @@ body {
   color: var(--text);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   font-size: 16px;
-  line-height: 1.5;
+  line-height: 1.55;
+  /* Safety net: the table wrapper scrolls internally; the page itself should
+     never grow a horizontal scrollbar. */
+  overflow-x: clip;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--accent) 30%, transparent);
 }
 
 .container {
@@ -90,22 +139,38 @@ header {
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem 1rem;
+  padding-block-end: 1rem;
+  border-block-end: 1px solid var(--border);
+  margin-block-end: 1.25rem;
 }
 
 h1 {
   font-size: clamp(1.5rem, 1.2rem + 1.5vw, 2rem);
-  margin: 0 0 0.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin: 0;
 }
 
 h2 {
-  font-size: 1.1rem;
+  font-size: 1.05rem;
   margin: 1.5rem 0 0.75rem;
+}
+
+h2::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 0.9em;
+  background: var(--accent);
+  border-radius: 2px;
+  margin-inline-end: 0.5rem;
+  vertical-align: -0.1em;
 }
 
 .meta {
   color: var(--muted);
   font-size: 0.85rem;
-  margin: 0 0 1.25rem;
+  margin: 0.25rem 0 0;
 }
 
 a {
@@ -117,12 +182,21 @@ a {
   outline-offset: 2px;
 }
 
+a,
+button,
+input,
+select,
+tbody tr {
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
 /* Segmented theme switch (System / Light / Dark), cookie-backed. */
 .theme-switch {
   display: inline-flex;
   border: 1px solid var(--input-border);
   border-radius: 8px;
   overflow: hidden;
+  background: var(--surface);
 }
 
 .theme-switch button {
@@ -130,7 +204,7 @@ a {
   color: var(--muted);
   border: none;
   border-radius: 0;
-  padding: 0.3rem 0.7rem;
+  padding: 0.35rem 0.75rem;
   font-size: 0.8rem;
   font-weight: 500;
   cursor: pointer;
@@ -161,20 +235,23 @@ a {
   gap: 0.15rem;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.75rem 1rem;
+  border-radius: 14px;
+  padding: 0.85rem 1rem;
+  box-shadow: var(--shadow);
 }
 
 .card .label {
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
 }
 
 .card .value {
-  font-size: 1.35rem;
+  font-size: 1.4rem;
   font-weight: 650;
+  letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
 }
 
@@ -191,9 +268,10 @@ a {
   align-items: end;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.75rem 1rem;
+  border-radius: 14px;
+  padding: 0.85rem 1rem;
   margin-block-end: 1rem;
+  box-shadow: var(--shadow);
 }
 
 .filters label {
@@ -202,6 +280,7 @@ a {
   gap: 0.25rem;
   color: var(--muted);
   font-size: 0.78rem;
+  font-weight: 500;
 }
 
 .filters label.check {
@@ -210,7 +289,8 @@ a {
   gap: 0.4rem;
   color: var(--text);
   font-size: 0.85rem;
-  padding-block-end: 0.35rem;
+  font-weight: 400;
+  padding-block-end: 0.4rem;
 }
 
 input,
@@ -220,8 +300,8 @@ button {
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--input-border);
-  border-radius: 6px;
-  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+  padding: 0.4rem 0.55rem;
 }
 
 input[type="number"] {
@@ -233,28 +313,34 @@ input[type="search"] {
 }
 
 button {
-  background: var(--accent);
+  background: linear-gradient(135deg, var(--accent), color-mix(in oklab, var(--accent) 85%, #7c3aed));
   color: var(--on-accent);
   border-color: transparent;
   cursor: pointer;
-  padding-inline: 1rem;
+  padding-inline: 1.1rem;
   font-weight: 600;
+  box-shadow: 0 1px 2px rgb(16 24 40 / 0.15);
 }
 
 button:hover:not(:disabled) {
-  filter: brightness(1.08);
+  filter: brightness(1.07);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px);
+  filter: none;
 }
 
 .reset {
   font-size: 0.85rem;
-  padding-block-end: 0.4rem;
+  padding-block-end: 0.45rem;
 }
 
 /* Warnings and errors: never color alone — both carry a text heading. */
 .warnings,
 .error {
   border: 1px solid;
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 0.75rem 1rem;
   margin-block-end: 1rem;
 }
@@ -274,12 +360,18 @@ button:hover:not(:disabled) {
   padding-inline-start: 1.25rem;
 }
 
-/* Data table */
+/* Data table. The wrapper contains any residual overflow; columns also
+   collapse responsively (see the media queries at the bottom) and long text
+   cells ellipsize, so the table fits typical screens without scrolling. */
 .table-wrap {
+  max-width: 100%;
   overflow-x: auto;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  scrollbar-width: thin;
+  scrollbar-color: var(--input-border) transparent;
 }
 
 table {
@@ -290,8 +382,12 @@ table {
 
 th,
 td {
-  padding: 0.45rem 0.75rem;
+  padding: 0.5rem 0.75rem;
   text-align: start;
+  vertical-align: middle;
+}
+
+th {
   white-space: nowrap;
 }
 
@@ -301,6 +397,7 @@ thead th {
   background: var(--surface);
   color: var(--muted);
   font-size: 0.72rem;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   border-block-end: 1px solid var(--border);
@@ -314,6 +411,10 @@ tbody tr:not(:last-child) td {
   border-block-end: 1px solid var(--border);
 }
 
+tbody tr:nth-child(even) {
+  background: color-mix(in oklab, var(--surface) 97%, var(--text));
+}
+
 tbody tr:hover {
   background: var(--hover);
 }
@@ -321,14 +422,31 @@ tbody tr:hover {
 .num {
   text-align: end;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Long text cells ellipsize instead of stretching the table. */
+.cell-title {
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cell-project {
+  max-width: 30ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.85em;
   background: var(--code-bg);
-  border-radius: 4px;
-  padding: 0.1em 0.35em;
+  border-radius: 5px;
+  padding: 0.12em 0.4em;
+  white-space: nowrap;
 }
 
 /* Clickable session rows: the link's ::after covers the whole row, so the
@@ -367,8 +485,10 @@ tbody tr:has(.row-link:focus-visible) {
   position: absolute;
   inset-block: 0;
   inset-inline-start: 0;
-  background: var(--bar);
-  border-radius: 3px;
+  background: linear-gradient(90deg,
+    color-mix(in oklab, var(--accent) 24%, transparent),
+    color-mix(in oklab, var(--accent) 10%, transparent));
+  border-radius: 4px;
 }
 
 .bar-label {
@@ -386,6 +506,7 @@ tbody tr:has(.row-link:focus-visible) {
   font-weight: 500;
   width: 12rem;
   vertical-align: top;
+  white-space: nowrap;
 }
 
 .details td {
@@ -405,13 +526,60 @@ footer {
   margin-block-start: 2rem;
 }
 
-@media (max-width: 640px) {
+/* Responsive column collapse: secondary columns drop out as space shrinks,
+   so the table fits instead of scrolling sideways. */
+@media (max-width: 1100px) {
+  .col-context {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .col-status,
+  .col-model {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .col-project,
+  .col-input,
+  .col-output {
+    display: none;
+  }
+
+  th,
+  td {
+    padding: 0.4rem 0.55rem;
+  }
+}
+
+@media (max-width: 520px) {
+  .col-share,
+  .col-sessions {
+    display: none;
+  }
+
   .cards {
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   }
 
   .filters {
     align-items: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  a,
+  button,
+  input,
+  select,
+  tbody tr {
+    transition: none;
+  }
+
+  button:active:not(:disabled) {
+    transform: none;
   }
 }
 

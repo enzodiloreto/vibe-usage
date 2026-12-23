@@ -191,7 +191,9 @@ func runServer(opts cliOptions, stderr io.Writer) error {
 
 func (ws *webServer) handleCSS(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	// Revalidate on every load so stylesheet updates apply immediately
+	// instead of being served stale from the browser cache.
+	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(ws.css)
 }
 
@@ -379,6 +381,8 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 
 func (ws *webServer) render(w http.ResponseWriter, status int, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// Dynamic data: never let the browser serve a stale page.
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	// If execution fails the status is already sent; there is nothing
 	// useful left to write.

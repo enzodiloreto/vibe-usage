@@ -143,10 +143,37 @@ func TestWebStylesheet(t *testing.T) {
 		t.Fatal(err)
 	}
 	css := string(body)
-	for _, want := range []string{"color-scheme", "light-dark(", `[data-theme="dark"]`, "forced-colors", "row-link"} {
+	for _, want := range []string{
+		"color-scheme", "prefers-color-scheme: dark", `[data-theme="dark"]`,
+		`[data-theme="light"]`, "forced-colors", "row-link", "col-context",
+	} {
 		if !strings.Contains(css, want) {
 			t.Errorf("stylesheet missing %q", want)
 		}
+	}
+}
+
+func TestWebCacheHeaders(t *testing.T) {
+	home := t.TempDir()
+	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 1, OutputTokens: 1, TotalTokens: 2})
+	srv := newTestWebServer(t, home)
+
+	resp, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("HTML Cache-Control = %q, want no-store", cc)
+	}
+
+	resp, err = http.Get(srv.URL + "/static/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("CSS Cache-Control = %q, want no-cache", cc)
 	}
 }
 
