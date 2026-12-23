@@ -26,7 +26,7 @@ vibe-usage --since 72h      # custom lookback: duration, date, or RFC3339
 vibe-usage --by-model       # aggregate by model
 vibe-usage --by-project     # aggregate by working directory
 vibe-usage --by-day         # aggregate by day (local time)
-vibe-usage --project ~/Apps/quietnotes  # one project only
+vibe-usage --project ~/Apps/MyApp  # one project only
 vibe-usage --cost           # estimate cost in USD (see below)
 vibe-usage --delta          # only what accumulated since the previous run
 vibe-usage --cost --delta --budget 5    # exit 3 when over budget
