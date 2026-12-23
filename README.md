@@ -4,6 +4,8 @@
 reports usage per session — or aggregated by model, project, or day — with
 optional cost estimation, delta tracking, and budget alerts.
 
+![vibe-usage web dashboard, light theme](docs/dashboard-light.png)
+
 ## Install
 
 ```sh
@@ -149,6 +151,14 @@ stylesheet are embedded in the binary via `go:embed`. It offers:
   `data-theme` on `<html>`
 - optional auto-refresh through the Refresh select (a `<meta refresh>` tag,
   still no JS)
+
+Dark theme:
+
+![vibe-usage web dashboard, dark theme](docs/dashboard-dark.png)
+
+Session detail page (click any row):
+
+![vibe-usage session detail page](docs/session-detail.png)
 
 It binds to localhost by default. To expose it beyond localhost, set
 `--auth-token TOKEN` to require HTTP basic auth (username `vibe`, password
