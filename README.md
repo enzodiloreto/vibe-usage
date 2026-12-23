@@ -4,7 +4,7 @@
 reports usage per session — or aggregated by model, project, or day — with
 optional cost estimation, delta tracking, and budget alerts.
 
-![vibe-usage web dashboard, light theme](docs/dashboard-light.png)
+![vibe-usage web dashboard with automatic Mistral pricing and inherited subagent models, light theme](docs/dashboard-light.png)
 
 ## Install
 
@@ -130,7 +130,8 @@ The dashboard is server-rendered with Go's `html/template` and hand-written
 CSS — **no JavaScript, no Node, no external dependencies**. The template and
 stylesheet are embedded in the binary via `go:embed`. It offers:
 
-- summary cards (sessions, tokens, cache hit rate, context, cost with `--cost`)
+- summary cards (sessions, tokens, cache hit rate, context, and cost with `--cost` using automatically cached Mistral prices)
+- model labels that distinguish directly recorded models from parent-inherited subagent models
 - a filter form (GET, no JS): session ID prefix, title substring, project,
   period, grouping, rows per page, roots-only, archived
 - **sortable columns**: click a header to sort, click again to reverse; the
@@ -154,20 +155,20 @@ stylesheet are embedded in the binary via `go:embed`. It offers:
 - optional auto-refresh through the Refresh select (a `<meta refresh>` tag,
   still no JS)
 
-Dark theme:
+Dark theme, with the same automatic prices and inherited-model labels:
 
-![vibe-usage web dashboard, dark theme](docs/dashboard-dark.png)
+![vibe-usage web dashboard with automatic Mistral pricing and inherited subagent models, dark theme](docs/dashboard-dark.png)
 
-Session detail page (click any row):
+Subagent session detail page, showing its inherited model and automatically priced usage:
 
-![vibe-usage session detail page](docs/session-detail.png)
+![vibe-usage subagent session detail with inherited model](docs/session-detail.png)
 
 It binds to localhost by default. To expose it beyond localhost, set
 `--auth-token TOKEN` to require HTTP basic auth (username `vibe`, password
 TOKEN, compared in constant time); without it there is **no authentication**,
 so do not expose an unprotected instance to untrusted networks. In serve mode
-only `--vibe-home`, `--cost`, `--prices`, `--addr`, and `--auth-token` apply;
-the report-output flags are ignored.
+only `--vibe-home`, `--cost`, `--prices`, `--refresh-prices`, `--addr`, and
+`--auth-token` apply; the report-output flags are ignored.
 
 ## Compact output
 
@@ -266,8 +267,8 @@ watch stops when the budget is tripped.
 `--csv` emits one row per session (or per group with `--by-*`) with a stable
 column layout: `session_id, parent_id, root_id, title, status, model, project,
 created_at, last_active, input_tokens, output_tokens, total_tokens,
-cached_input_tokens, context_tokens, cost_usd, archived, source`. The
-`cost_usd` column is empty unless `--cost` is enabled.
+cached_input_tokens, context_tokens, cost_usd, archived, source,
+model_inherited`. The `cost_usd` column is empty unless `--cost` is enabled.
 
 ## Context columns and breakdown
 
@@ -322,8 +323,16 @@ source file's mtime when the JSON has none. If Vibe changes these internal
 files, this tool breaks: parse problems surface as warnings on stderr and in
 the JSON `warnings` field, and `--strict` turns them into a hard failure.
 
+When a child session's model is empty, the tool walks its parent links and uses
+the nearest known model. Inherited values appear as `model (inherited)` in the
+CLI and web UI, and as `model_inherited: true` in JSON and CSV. This is an
+inference for subagent summaries that omit the model; verify it for custom
+agents whose model overrides are not recorded in the logs. Sessions with no
+resolvable ancestor still produce the no-model pricing warning.
+
 Watch mode caches parsed sessions and only re-reads files whose size or mtime
-changed.
+changed. Model inheritance is recomputed after each load so parent updates
+propagate to children.
 
 ## Development
 

@@ -36,6 +36,7 @@ type Session struct {
 	Title            string            `json:"title,omitempty"`
 	Status           string            `json:"status,omitempty"`
 	Model            string            `json:"model,omitempty"`
+	ModelInherited   bool              `json:"model_inherited,omitempty"`
 	WorkingDirectory string            `json:"working_directory,omitempty"`
 	CreatedAt        *time.Time        `json:"created_at,omitempty"`
 	LastActive       *time.Time        `json:"last_active,omitempty"`
@@ -304,7 +305,58 @@ func loadSessionsCached(vibeHome string, cache sessionCache) ([]Session, []strin
 			}
 		}
 	}
+	resolveSessionModels(sessions)
 	return sessions, warnings, nil
+}
+
+// resolveSessionModels fills missing child models from the nearest ancestor.
+// Vibe can omit a subagent's model from its summary; the inherited marker keeps
+// that assumption visible instead of presenting it as directly recorded data.
+func resolveSessionModels(sessions []Session) {
+	byID := make(map[string]int, len(sessions))
+	for i := range sessions {
+		byID[sessions[i].ID] = i
+	}
+	var resolve func(int, map[int]bool) string
+	resolve = func(i int, visiting map[int]bool) string {
+		s := &sessions[i]
+		if s.Model != "" && !s.ModelInherited {
+			return s.Model
+		}
+		if visiting[i] {
+			return ""
+		}
+		s.Model = ""
+		s.ModelInherited = false
+		if s.ParentID == "" {
+			return ""
+		}
+		visiting[i] = true
+		defer delete(visiting, i)
+		parent, ok := byID[s.ParentID]
+		if !ok {
+			return ""
+		}
+		model := resolve(parent, visiting)
+		if model != "" {
+			s.Model = model
+			s.ModelInherited = true
+		}
+		return model
+	}
+	for i := range sessions {
+		resolve(i, make(map[int]bool))
+	}
+}
+
+func displayModel(s Session) string {
+	if s.Model == "" {
+		return "-"
+	}
+	if s.ModelInherited {
+		return s.Model + " (inherited)"
+	}
+	return s.Model
 }
 
 type readResult struct {

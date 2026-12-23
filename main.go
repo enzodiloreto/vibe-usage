@@ -624,9 +624,10 @@ func printSessions(w io.Writer, report Report) error {
 		if status == "" {
 			status = "-"
 		}
-		model := session.Model
-		if model == "" {
-			model = "-"
+		model := displayModel(session)
+		modelLimit := 20
+		if session.ModelInherited {
+			modelLimit = 32
 		}
 		project := session.WorkingDirectory
 		if project == "" {
@@ -640,7 +641,7 @@ func printSessions(w io.Writer, report Report) error {
 			truncate(session.ID, 14),
 			truncate(title, 24),
 			truncate(status, 8),
-			truncate(model, 20),
+			truncate(model, modelLimit),
 			truncateLeft(project, 24),
 			context,
 			formatInt(session.Usage.InputTokens),

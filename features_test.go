@@ -306,7 +306,7 @@ func TestPrintCSV(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("got %d rows, want header + 1", len(rows))
 	}
-	if rows[0][0] != "session_id" || rows[0][len(rows[0])-1] != "source" {
+	if rows[0][0] != "session_id" || rows[0][len(rows[0])-2] != "source" || rows[0][len(rows[0])-1] != "model_inherited" {
 		t.Errorf("unexpected header: %v", rows[0])
 	}
 	row := rows[1]

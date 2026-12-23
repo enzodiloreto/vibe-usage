@@ -35,7 +35,7 @@ func printCSV(w io.Writer, report Report) error {
 			"session_id", "parent_id", "root_id", "title", "status", "model",
 			"project", "created_at", "last_active", "input_tokens", "output_tokens",
 			"total_tokens", "cached_input_tokens", "context_tokens", "cost_usd",
-			"archived", "source",
+			"archived", "source", "model_inherited",
 		}); err != nil {
 			return err
 		}
@@ -55,6 +55,7 @@ func printCSV(w io.Writer, report Report) error {
 				csvCost(report, s.CostUSD),
 				strconv.FormatBool(s.Archived),
 				s.Source,
+				strconv.FormatBool(s.ModelInherited),
 			}); err != nil {
 				return err
 			}
