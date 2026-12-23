@@ -8,9 +8,12 @@ import (
 	"time"
 )
 
-// priceStaleAfter is how old a prices file may be before loadPrices warns
-// that the numbers may be out of date.
-const priceStaleAfter = 30 * 24 * time.Hour
+const (
+	// priceStaleAfter is how old a prices file may be before loadPrices warns
+	// that the numbers may be out of date.
+	priceStaleAfter    = 30 * 24 * time.Hour
+	builtInPriceSource = "built-in example prices (edit your prices file to customize)"
+)
 
 // Price is a cost in USD per one million tokens. Cached input tokens are
 // billed at the CachedInput rate instead of the Input rate.
@@ -85,33 +88,32 @@ func mergePrice(base, over Price) Price {
 // warning and the built-in prices are used.
 func loadPrices(path string, required bool) (PriceTable, string, []string, error) {
 	table := builtInPrices()
-	const builtInSource = "built-in example prices (edit your prices file to customize)"
 
 	if path == "" {
 		if required {
-			return table, builtInSource, nil, errors.New("--prices requires a file path")
+			return table, builtInPriceSource, nil, errors.New("--prices requires a file path")
 		}
-		return table, builtInSource, []string{"no prices file configured; using " + builtInSource}, nil
+		return table, builtInPriceSource, []string{"no prices file configured; using " + builtInPriceSource}, nil
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) && !required {
-			return table, builtInSource, []string{
-				fmt.Sprintf("no prices file at %s; using %s", path, builtInSource),
+			return table, builtInPriceSource, []string{
+				fmt.Sprintf("no prices file at %s; using %s", path, builtInPriceSource),
 			}, nil
 		}
-		return table, builtInSource, nil, fmt.Errorf("read prices file %s: %w", path, err)
+		return table, builtInPriceSource, nil, fmt.Errorf("read prices file %s: %w", path, err)
 	}
 
 	var override PriceTable
 	if err := json.Unmarshal(data, &override); err != nil {
 		if !required {
-			return table, builtInSource, []string{
-				fmt.Sprintf("parse prices file %s: %v; using %s", path, err, builtInSource),
+			return table, builtInPriceSource, []string{
+				fmt.Sprintf("parse prices file %s: %v; using %s", path, err, builtInPriceSource),
 			}, nil
 		}
-		return table, builtInSource, nil, fmt.Errorf("parse prices file %s: %w", path, err)
+		return table, builtInPriceSource, nil, fmt.Errorf("parse prices file %s: %w", path, err)
 	}
 
 	table.Default = mergePrice(table.Default, override.Default)

@@ -387,10 +387,12 @@ func TestRunMainBudget(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	home := t.TempDir()
 	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 1_000_000, OutputTokens: 100_000, TotalTokens: 1_100_000})
+	pricesPath := filepath.Join(t.TempDir(), "prices.json")
+	writeTestFile(t, pricesPath, `{"default":{"input":1,"output":1,"cached_input":1}}`)
 
 	// Over budget: exit code 3, report still printed.
 	var stdout, stderr bytes.Buffer
-	code := runMain([]string{"--vibe-home", home, "--cost", "--budget", "0.01"}, &stdout, &stderr)
+	code := runMain([]string{"--vibe-home", home, "--cost", "--prices", pricesPath, "--budget", "0.01"}, &stdout, &stderr)
 	if code != 3 {
 		t.Errorf("over-budget exit code = %d, want 3 (stderr: %s)", code, stderr.String())
 	}
@@ -404,7 +406,7 @@ func TestRunMainBudget(t *testing.T) {
 	// Under budget: exit code 0.
 	stdout.Reset()
 	stderr.Reset()
-	code = runMain([]string{"--vibe-home", home, "--cost", "--budget", "1000000"}, &stdout, &stderr)
+	code = runMain([]string{"--vibe-home", home, "--cost", "--prices", pricesPath, "--budget", "1000000"}, &stdout, &stderr)
 	if code != 0 {
 		t.Errorf("under-budget exit code = %d, want 0 (stderr: %s)", code, stderr.String())
 	}

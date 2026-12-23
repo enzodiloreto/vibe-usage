@@ -263,7 +263,7 @@ func runServer(opts cliOptions, stderr io.Writer) error {
 	if opts.cost {
 		var warnings []string
 		var err error
-		prices, priceSource, warnings, err = loadPrices(opts.pricesPath, opts.pricesSet)
+		prices, priceSource, warnings, err = loadReportPrices(opts)
 		for _, warning := range warnings {
 			fmt.Fprintln(stderr, "warning:", warning)
 		}

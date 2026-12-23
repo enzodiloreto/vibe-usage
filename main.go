@@ -44,7 +44,9 @@ type cliOptions struct {
 	statePath       string
 	cost            bool
 	pricesPath      string
+	pricesCachePath string
 	pricesSet       bool
+	refreshPrices   bool
 	configPath      string
 	budget          float64
 	includeArchived bool
@@ -93,6 +95,26 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return 0
+	}
+	if opts.refreshPrices {
+		refreshPath := opts.pricesCachePath
+		if opts.pricesSet || refreshPath == "" {
+			refreshPath = opts.pricesPath
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		count, warnings, err := refreshMistralPrices(ctx, refreshPath, mistralPricingURL)
+		cancel()
+		for _, warning := range warnings {
+			fmt.Fprintln(stderr, "warning:", warning)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "vibe-usage:", err)
+			return 1
+		}
+		fmt.Fprintf(stderr, "Wrote %d Mistral model IDs to %s (source: %s)\n", count, refreshPath, mistralPricingURL)
+		if !opts.cost && !opts.serve {
+			return 0
+		}
 	}
 	if opts.serve {
 		if err := runServer(opts, stderr); err != nil {
@@ -164,8 +186,9 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.week, "week", false, "only include sessions active in the last 7 days (rolling)")
 	flags.BoolVar(&opts.delta, "delta", false, "report only usage accumulated since the previous run (uses a state file)")
 	flags.StringVar(&opts.statePath, "state", "", "delta state file (default: <user cache dir>/vibe-usage/state.json)")
-	flags.BoolVar(&opts.cost, "cost", false, "estimate cost in USD using a price table")
-	flags.StringVar(&opts.pricesPath, "prices", "", "price table JSON file (default: <user config dir>/vibe-usage/prices.json)")
+	flags.BoolVar(&opts.cost, "cost", false, "estimate cost in USD using auto-refreshed Mistral prices")
+	flags.StringVar(&opts.pricesPath, "prices", "", "explicit price table JSON file; disables automatic downloads")
+	flags.BoolVar(&opts.refreshPrices, "refresh-prices", false, "force an immediate Mistral price update (automatic when the cache is stale)")
 	flags.StringVar(&opts.configPath, "config", "", "config file with default flag values (default: <user config dir>/vibe-usage/config.json)")
 	flags.Float64Var(&opts.budget, "budget", 0, "exit with code 3 when the estimated cost exceeds this many USD (requires --cost)")
 	flags.BoolVar(&opts.includeArchived, "include-archived", false, "include archived sessions (excluded by default)")
@@ -316,6 +339,11 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 			opts.pricesPath = filepath.Join(dir, "vibe-usage", "prices.json")
 		}
 	}
+	if opts.pricesCachePath == "" {
+		if dir, err := os.UserCacheDir(); err == nil {
+			opts.pricesCachePath = filepath.Join(dir, "vibe-usage", "mistral-prices.json")
+		}
+	}
 	if opts.statePath == "" {
 		if dir, err := os.UserCacheDir(); err == nil {
 			opts.statePath = filepath.Join(dir, "vibe-usage", "state.json")
@@ -384,7 +412,7 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 	if opts.cost {
 		var warnings []string
 		var err error
-		prices, priceSource, warnings, err = loadPrices(opts.pricesPath, opts.pricesSet)
+		prices, priceSource, warnings, err = loadReportPrices(opts)
 		for _, warning := range warnings {
 			fmt.Fprintln(stderr, "warning:", warning)
 		}

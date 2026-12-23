@@ -30,6 +30,9 @@ func TestParseFlagsDefaults(t *testing.T) {
 	if opts.pricesPath == "" {
 		t.Error("pricesPath should default to the user config dir")
 	}
+	if opts.pricesCachePath == "" {
+		t.Error("pricesCachePath should default to the user cache dir")
+	}
 	if opts.statePath == "" {
 		t.Error("statePath should default to the user cache dir")
 	}

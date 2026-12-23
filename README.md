@@ -28,6 +28,7 @@ vibe-usage --by-project     # aggregate by working directory
 vibe-usage --by-day         # aggregate by day (local time)
 vibe-usage --project ~/Apps/MyApp  # one project only
 vibe-usage --cost           # estimate cost in USD (see below)
+vibe-usage --refresh-prices # force a price update (normally automatic)
 vibe-usage --delta          # only what accumulated since the previous run
 vibe-usage --cost --delta --budget 5    # exit 3 when over budget
 vibe-usage --csv            # spreadsheet-friendly output
@@ -63,8 +64,9 @@ Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
 | `--today`, `--week` | Time-filter shortcuts (mutually exclusive with `--since` and each other) |
 | `--delta` | Report only usage accumulated since the previous run (uses a state file) |
 | `--state FILE` | Delta state file (default `<user cache dir>/vibe-usage/state.json`) |
-| `--cost` | Estimate cost in USD using a price table |
-| `--prices FILE` | Price table file (default `<user config dir>/vibe-usage/prices.json`) |
+| `--cost` | Estimate cost in USD using automatically cached Mistral prices |
+| `--prices FILE` | Explicit price table file; disables automatic downloads |
+| `--refresh-prices` | Force an immediate Mistral price update (normally automatic when the cache is missing or over 24 hours old) |
 | `--budget USD` | Exit with code 3 when the estimated cost exceeds USD (requires `--cost`) |
 | `--include-archived` | Include archived sessions (excluded by default, with a warning) |
 | `--breakdown` | Print the context breakdown (system/tools/skills/conversation) after the report |
@@ -217,24 +219,39 @@ Cached input tokens are billed at the `cached_input` rate and subtracted from
 the billable input, so they are never double-counted. Models without an entry
 use the `default` price.
 
-Prices load from `--prices` (default `<user config dir>/vibe-usage/prices.json`,
-usually `~/.config/vibe-usage/prices.json`), merged field-wise over the
-built-in **example** prices:
+By default, `--cost` downloads current prices from Mistral's official
+[pricing documentation](https://docs.mistral.ai/inference/pricing) and its
+linked model pages. The downloaded table is cached at
+`<user cache dir>/vibe-usage/mistral-prices.json` and refreshed when missing or
+more than **24 hours old**. A fresh cache needs no network access. If a refresh
+fails, the tool warns and uses the existing cache, custom prices, or built-in
+fallbacks.
+
+The optional custom file `<user config dir>/vibe-usage/prices.json` (usually
+`~/.config/vibe-usage/prices.json`) is merged field-wise over the cache and
+built-in **example** prices. Passing `--prices FILE` explicitly disables
+automatic downloads and loads that file over the built-ins instead:
 
 - a zero field means "inherit" (a price cannot be set to zero);
 - model entries inherit unset fields from the effective default;
-- a missing or invalid file warns and falls back to built-ins, unless
-  `--prices` was passed explicitly, in which case it is a hard error.
+- a missing or invalid explicit `--prices` file is a hard error; an invalid
+  optional custom file produces a warning.
 
-The built-in prices are illustrative, not authoritative — check your
-provider's pricing page and put real numbers in the file. To get started:
+The downloader records every listed API model ID and alias. It includes only
+models with input **and** output rates per million tokens; audio, OCR, and
+embedding-only prices are excluded. When Mistral lists no separate cached-input
+rate, cached tokens use the standard input rate. Skipped model pages produce
+warnings.
+
+To force an update without waiting for the cache to expire:
 
 ```sh
-mkdir -p ~/.config/vibe-usage
-cp prices.example.json ~/.config/vibe-usage/prices.json
-# edit the numbers, then:
-vibe-usage --cost
+vibe-usage --refresh-prices         # update the cache
+vibe-usage --refresh-prices --cost  # update the cache and report immediately
 ```
+
+Reports without `--cost` never access the network. Use explicit `--prices` when
+you want fully offline, custom pricing.
 
 ## Budget guard
 
