@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -72,6 +73,7 @@ type groupRow struct {
 type filterValues struct {
 	Session  string
 	Project  string
+	Title    string
 	Period   string
 	Group    string
 	Top      string
@@ -99,11 +101,52 @@ type indexData struct {
 	ThemeMeta      string
 	ThemeAttr      string
 	Path           string
+	Query          url.Values
+	Sort           string
+	Dir            string
+}
+
+// SortURL builds a dashboard URL that sorts by field, toggling the direction
+// when the field is already the active sort. All other filters are preserved.
+func (d indexData) SortURL(field string) string {
+	q := cloneValues(d.Query)
+	dir := defaultDir(field)
+	if d.Sort == field {
+		if d.Dir == "desc" {
+			dir = "asc"
+		} else {
+			dir = "desc"
+		}
+	}
+	q.Set("sort", field)
+	q.Set("dir", dir)
+	q.Del("page") // sorting resets pagination
+	return "/?" + q.Encode()
+}
+
+// SortIndicator returns the arrow shown next to the active sort column.
+func (d indexData) SortIndicator(field string) string {
+	if d.Sort != field {
+		return ""
+	}
+	if d.Dir == "asc" {
+		return "▲"
+	}
+	return "▼"
+}
+
+// ExportURL builds an export URL carrying the current filters.
+func (d indexData) ExportURL(format string) string {
+	q := cloneValues(d.Query)
+	q.Set("format", format)
+	q.Del("page")
+	return "/export?" + q.Encode()
 }
 
 type detailRow struct {
 	Field string
 	Value string
+	Link  string
 }
 
 type breakdownRow struct {
@@ -128,6 +171,16 @@ type sessionData struct {
 	RefreshSeconds int // always 0 on detail pages; required by the shared head template
 }
 
+// requestSpec is the parsed form of a dashboard or export request.
+type requestSpec struct {
+	filters  filterValues
+	options  ReportOptions
+	refresh  int
+	rawQuery string
+	query    url.Values
+	dir      string
+}
+
 func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Handler, error) {
 	tmpl, err := template.ParseFS(webFS, "web/layout.html", "web/index.html", "web/session.html")
 	if err != nil {
@@ -141,6 +194,7 @@ func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Ha
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", ws.handleIndex)
 	mux.HandleFunc("GET /session/{id}", ws.handleSession)
+	mux.HandleFunc("GET /export", ws.handleExport)
 	mux.HandleFunc("POST /theme", ws.handleTheme)
 	mux.HandleFunc("GET /static/style.css", ws.handleCSS)
 	return mux, nil
@@ -244,11 +298,54 @@ func (ws *webServer) handleTheme(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
-func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
+var sessionSortFields = map[string]bool{
+	"id": true, "title": true, "status": true, "model": true, "project": true,
+	"context": true, "input": true, "output": true, "total": true,
+	"cached": true, "share": true, "cost": true,
+}
+
+var groupSortFields = map[string]bool{
+	"key": true, "sessions": true, "input": true, "output": true,
+	"total": true, "cached": true, "share": true, "cost": true,
+}
+
+func validSortField(field, groupBy string) bool {
+	if field == "" {
+		return true
+	}
+	if groupBy != "" {
+		return groupSortFields[field]
+	}
+	return sessionSortFields[field]
+}
+
+// defaultDir returns the natural first-click direction for a sort field:
+// ascending for text, descending for numbers.
+func defaultDir(field string) string {
+	switch field {
+	case "id", "title", "status", "model", "project", "key":
+		return "asc"
+	default:
+		return "desc"
+	}
+}
+
+func cloneValues(v url.Values) url.Values {
+	out := make(url.Values, len(v))
+	for k, vs := range v {
+		out[k] = append([]string(nil), vs...)
+	}
+	return out
+}
+
+// parseRequest converts query parameters into filters and report options.
+// Invalid values fall back to defaults rather than erroring.
+func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 	q := r.URL.Query()
 	filters := filterValues{
 		Session:  q.Get("session"),
 		Project:  q.Get("project"),
+		Title:    q.Get("q"),
 		Period:   q.Get("period"),
 		Group:    q.Get("group"),
 		Top:      q.Get("top"),
@@ -272,20 +369,13 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if filters.Refresh == "" {
 		filters.Refresh = "0"
 	}
-
-	now := time.Now()
-	theme := ws.theme(r)
-	base := indexData{
-		Title:       "vibe-usage",
-		GeneratedAt: now.Format("2006-01-02 15:04:05 MST"),
-		VibeHome:    ws.opts.vibeHome,
-		Filters:     filters,
-		Theme:       theme,
-		ThemeMeta:   themeMeta(theme),
-		ThemeAttr:   themeAttr(theme),
-		Path:        r.URL.RequestURI(),
+	if filters.Project != "" {
+		if abs, err := filepath.Abs(filters.Project); err == nil {
+			filters.Project = abs
+		}
 	}
 
+	now := time.Now()
 	var since time.Time
 	switch filters.Period {
 	case "today":
@@ -301,11 +391,54 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if err != nil || refresh < 0 {
 		refresh = 0
 	}
-	project := filters.Project
-	if project != "" {
-		if abs, err := filepath.Abs(project); err == nil {
-			project = abs
-		}
+	sortField := q.Get("sort")
+	if !validSortField(sortField, filters.Group) {
+		sortField = ""
+	}
+	dir := q.Get("dir")
+	if dir != "asc" && dir != "desc" {
+		dir = defaultDir(sortField)
+	}
+	return requestSpec{
+		filters:  filters,
+		refresh:  refresh,
+		rawQuery: r.URL.RawQuery,
+		query:    q,
+		dir:      dir,
+		options: ReportOptions{
+			Session:         filters.Session,
+			RootsOnly:       filters.Roots,
+			Project:         filters.Project,
+			TitleQuery:      filters.Title,
+			IncludeArchived: filters.Archived,
+			Since:           since,
+			Top:             top,
+			GroupBy:         filters.Group,
+			Sort:            sortField,
+			Desc:            dir == "desc",
+			Cost:            ws.opts.cost,
+			Prices:          ws.prices,
+			PriceSource:     ws.priceSource,
+		},
+	}
+}
+
+func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
+	spec := ws.parseRequest(r)
+	now := time.Now()
+	theme := ws.theme(r)
+	base := indexData{
+		Title:       "vibe-usage",
+		GeneratedAt: now.Format("2006-01-02 15:04:05 MST"),
+		VibeHome:    ws.opts.vibeHome,
+		Filters:     spec.filters,
+		Query:       spec.query,
+		Sort:        spec.options.Sort,
+		Dir:         spec.dir,
+		Theme:       theme,
+		ThemeMeta:   themeMeta(theme),
+		ThemeAttr:   themeAttr(theme),
+		Path:        r.URL.RequestURI(),
 	}
 
 	sessions, loadWarnings, err := loadSessions(ws.opts.vibeHome)
@@ -314,30 +447,52 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		ws.render(w, http.StatusInternalServerError, "index.html", base)
 		return
 	}
-	report, err := buildReport(ws.opts.vibeHome, sessions, loadWarnings, ReportOptions{
-		Session:         filters.Session,
-		RootsOnly:       filters.Roots,
-		Project:         project,
-		IncludeArchived: filters.Archived,
-		Since:           since,
-		Top:             top,
-		GroupBy:         filters.Group,
-		Cost:            ws.opts.cost,
-		Prices:          ws.prices,
-		PriceSource:     ws.priceSource,
-	}, now)
+	report, err := buildReport(ws.opts.vibeHome, sessions, loadWarnings, spec.options, now)
 	if err != nil {
 		base.Error = err.Error()
 		ws.render(w, http.StatusBadRequest, "index.html", base)
 		return
 	}
-	data := buildIndexData(report, filters, project, refresh, now, r.URL.RawQuery)
+	data := buildIndexData(report, spec, now)
 	data.Theme = theme
 	data.ThemeMeta = themeMeta(theme)
 	data.ThemeAttr = themeAttr(theme)
 	data.Path = r.URL.RequestURI()
 	data.Title = "vibe-usage"
 	ws.render(w, http.StatusOK, "index.html", data)
+}
+
+// handleExport downloads the current filtered report as CSV or JSON. Exports
+// always cover the full filtered set, ignoring any row limit.
+func (ws *webServer) handleExport(w http.ResponseWriter, r *http.Request) {
+	spec := ws.parseRequest(r)
+	spec.options.Top = 0
+
+	sessions, loadWarnings, err := loadSessions(ws.opts.vibeHome)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	report, err := buildReport(ws.opts.vibeHome, sessions, loadWarnings, spec.options, time.Now())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	switch r.URL.Query().Get("format") {
+	case "", "csv":
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="vibe-usage.csv"`)
+		_ = printCSV(w, report)
+	case "json":
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="vibe-usage.json"`)
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(report)
+	default:
+		http.Error(w, "invalid format: want csv or json", http.StatusBadRequest)
+	}
 }
 
 func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
@@ -389,18 +544,20 @@ func (ws *webServer) render(w http.ResponseWriter, status int, name string, data
 	_ = ws.tmpl.ExecuteTemplate(w, name, data)
 }
 
-func buildIndexData(report Report, filters filterValues, project string, refresh int, now time.Time, rawQuery string) indexData {
+func buildIndexData(report Report, spec requestSpec, now time.Time) indexData {
 	data := indexData{
 		GeneratedAt:    now.Format("2006-01-02 15:04:05 MST"),
 		VibeHome:       report.VibeHome,
 		Scope:          strings.Join(buildScopeParts(report), ", "),
-		Filters:        filters,
-		RefreshSeconds: refresh,
+		Filters:        spec.filters,
+		RefreshSeconds: spec.refresh,
 		Warnings:       report.Warnings,
 		Grouping:       report.Scope.GroupBy != "",
 		CostEnabled:    report.CostEnabled,
+		Query:          spec.query,
+		Sort:           spec.options.Sort,
+		Dir:            spec.dir,
 	}
-	data.Filters.Project = project // show the resolved absolute path
 
 	summary := report.Summary
 	data.Cards = []card{
@@ -425,7 +582,7 @@ func buildIndexData(report Report, filters filterValues, project string, refresh
 		data.GroupLabel = map[string]string{"model": "Model", "project": "Project", "day": "Day"}[report.Scope.GroupBy]
 		data.Groups = buildGroupRows(report)
 	} else {
-		data.Sessions = buildSessionRows(report, rawQuery)
+		data.Sessions = buildSessionRows(report, spec.rawQuery)
 	}
 	return data
 }

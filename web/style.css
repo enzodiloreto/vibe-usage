@@ -583,6 +583,37 @@ footer {
   }
 }
 
+/* Sortable column headers and the export toolbar. */
+th a.sort {
+  color: inherit;
+  text-decoration: none;
+}
+
+th a.sort:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.sort-ind {
+  color: var(--accent);
+  font-size: 0.85em;
+  margin-inline-start: 0.15rem;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-block-end: 0.6rem;
+}
+
+.toolbar a {
+  color: var(--accent);
+}
+
 /* Forced colors mode strips backgrounds; the bars are decorative, so hide
    them rather than let them convey information through color alone. */
 @media (forced-colors: active) {

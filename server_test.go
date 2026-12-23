@@ -47,7 +47,7 @@ func TestWebDashboard(t *testing.T) {
 	}
 	for _, want := range []string{
 		"vibe-usage", "Total tokens", "1,100", "root-a", "cache hit rate",
-		`name="color-scheme"`, ">Session</th>", ">Share</th>", ">Context</th>",
+		`name="color-scheme"`, ">Session<span", ">Share<span", ">Context<span",
 		`action="/theme"`, "/session/root-a", `content="light dark"`,
 	} {
 		if !strings.Contains(body, want) {

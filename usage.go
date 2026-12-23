@@ -104,11 +104,14 @@ type ReportOptions struct {
 	Session         string
 	RootsOnly       bool
 	Project         string
+	TitleQuery      string // case-insensitive substring match on titles
 	IncludeArchived bool
 	Since           time.Time // zero means no time filter
 	DeltaSince      *time.Time
 	Top             int    // zero means no limit
 	GroupBy         string // "", "model", "project", or "day"
+	Sort            string // optional re-sort field (used by the web UI)
+	Desc            bool   // sort descending when Sort is set
 	Cost            bool
 	Prices          PriceTable
 	PriceSource     string
@@ -599,6 +602,17 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		selected = kept
 	}
 
+	if opts.TitleQuery != "" {
+		needle := strings.ToLower(opts.TitleQuery)
+		var kept []Session
+		for _, session := range selected {
+			if strings.Contains(strings.ToLower(session.Title), needle) {
+				kept = append(kept, session)
+			}
+		}
+		selected = kept
+	}
+
 	if !opts.IncludeArchived {
 		var kept []Session
 		archived := 0
@@ -641,6 +655,10 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		}
 		return selected[i].Usage.TotalTokens > selected[j].Usage.TotalTokens
 	})
+
+	if opts.Sort != "" {
+		sortSessions(selected, opts.Sort, opts.Desc)
+	}
 
 	if opts.Cost {
 		var noModel int
@@ -730,6 +748,9 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 
 	if opts.GroupBy != "" {
 		report.Groups = buildGroups(selected, opts.GroupBy)
+		if opts.Sort != "" {
+			sortGroups(report.Groups, opts.Sort, opts.Desc)
+		}
 	}
 	return report, nil
 }
@@ -803,4 +824,113 @@ func matchingSessions(sessions []Session, idOrPrefix string) []Session {
 		}
 	}
 	return matches
+}
+
+func compareInt64(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func compareFloat(a, b float64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func contextTokens(s Session) int64 {
+	if s.Context == nil {
+		return -1 // unknown sorts before any known value
+	}
+	return s.Context.TotalTokens
+}
+
+// compareSessions compares two sessions by the given sort field.
+func compareSessions(field string, a, b Session) int {
+	switch field {
+	case "id":
+		return strings.Compare(a.ID, b.ID)
+	case "title":
+		return strings.Compare(a.Title, b.Title)
+	case "status":
+		return strings.Compare(a.Status, b.Status)
+	case "model":
+		return strings.Compare(a.Model, b.Model)
+	case "project":
+		return strings.Compare(a.WorkingDirectory, b.WorkingDirectory)
+	case "context":
+		return compareInt64(contextTokens(a), contextTokens(b))
+	case "input":
+		return compareInt64(a.Usage.InputTokens, b.Usage.InputTokens)
+	case "output":
+		return compareInt64(a.Usage.OutputTokens, b.Usage.OutputTokens)
+	case "total", "share":
+		return compareInt64(a.Usage.TotalTokens, b.Usage.TotalTokens)
+	case "cached":
+		return compareInt64(a.Usage.CachedInputTokens, b.Usage.CachedInputTokens)
+	case "cost":
+		return compareFloat(a.CostUSD, b.CostUSD)
+	default:
+		return 0
+	}
+}
+
+// sortSessions re-sorts by field; ties break by ID for a stable order.
+func sortSessions(sessions []Session, field string, desc bool) {
+	sort.SliceStable(sessions, func(i, j int) bool {
+		c := compareSessions(field, sessions[i], sessions[j])
+		if c == 0 {
+			c = strings.Compare(sessions[i].ID, sessions[j].ID)
+		}
+		if desc {
+			return c > 0
+		}
+		return c < 0
+	})
+}
+
+// compareGroups compares two groups by the given sort field.
+func compareGroups(field string, a, b Group) int {
+	switch field {
+	case "key":
+		return strings.Compare(a.Key, b.Key)
+	case "sessions":
+		return compareInt64(int64(a.Sessions), int64(b.Sessions))
+	case "input":
+		return compareInt64(a.Usage.InputTokens, b.Usage.InputTokens)
+	case "output":
+		return compareInt64(a.Usage.OutputTokens, b.Usage.OutputTokens)
+	case "total", "share":
+		return compareInt64(a.Usage.TotalTokens, b.Usage.TotalTokens)
+	case "cached":
+		return compareInt64(a.Usage.CachedInputTokens, b.Usage.CachedInputTokens)
+	case "cost":
+		return compareFloat(a.CostUSD, b.CostUSD)
+	default:
+		return 0
+	}
+}
+
+// sortGroups re-sorts by field; ties break by key for a stable order.
+func sortGroups(groups []Group, field string, desc bool) {
+	sort.SliceStable(groups, func(i, j int) bool {
+		c := compareGroups(field, groups[i], groups[j])
+		if c == 0 {
+			c = strings.Compare(groups[i].Key, groups[j].Key)
+		}
+		if desc {
+			return c > 0
+		}
+		return c < 0
+	})
 }

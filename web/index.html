@@ -18,6 +18,9 @@
       <label>Session
         <input type="search" name="session" value="{{.Filters.Session}}" placeholder="ID or prefix">
       </label>
+      <label>Title contains
+        <input type="search" name="q" value="{{.Filters.Title}}" placeholder="substring">
+      </label>
       <label>Project
         <input type="search" name="project" value="{{.Filters.Project}}" placeholder="/home/you/app">
       </label>
@@ -36,8 +39,8 @@
           <option value="day"{{if eq .Filters.Group "day"}} selected{{end}}>Day</option>
         </select>
       </label>
-      <label>Top
-        <input type="number" name="top" min="0" value="{{.Filters.Top}}">
+      <label>Per page
+        <input type="number" name="top" min="0" value="{{.Filters.Top}}" title="Rows per page; 0 shows all">
       </label>
       <label>Refresh
         <select name="refresh">
@@ -70,19 +73,23 @@
         <ul>{{range .Warnings}}<li>{{.}}</li>{{end}}</ul>
       </section>
       {{end}}
+      <div class="toolbar">
+        <span>Click a column header to sort &middot; click a session row for details</span>
+        <span>Export: <a href="{{.ExportURL "csv"}}">CSV</a> &middot; <a href="{{.ExportURL "json"}}">JSON</a></span>
+      </div>
       {{if .Grouping}}
         {{if .Groups}}
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th scope="col">{{.GroupLabel}}</th>
-                <th scope="col" class="num col-sessions">Sessions</th>
-                <th scope="col" class="num col-input">Input</th>
-                <th scope="col" class="num col-output">Output</th>
-                <th scope="col" class="num">Total</th>
-                <th scope="col" class="num col-share">Share</th>
-                {{if .CostEnabled}}<th scope="col" class="num">Cost</th>{{end}}
+                <th scope="col"><a class="sort" href="{{.SortURL "key"}}">{{.GroupLabel}}<span class="sort-ind">{{.SortIndicator "key"}}</span></a></th>
+                <th scope="col" class="num col-sessions"><a class="sort" href="{{.SortURL "sessions"}}">Sessions<span class="sort-ind">{{.SortIndicator "sessions"}}</span></a></th>
+                <th scope="col" class="num col-input"><a class="sort" href="{{.SortURL "input"}}">Input<span class="sort-ind">{{.SortIndicator "input"}}</span></a></th>
+                <th scope="col" class="num col-output"><a class="sort" href="{{.SortURL "output"}}">Output<span class="sort-ind">{{.SortIndicator "output"}}</span></a></th>
+                <th scope="col" class="num"><a class="sort" href="{{.SortURL "total"}}">Total<span class="sort-ind">{{.SortIndicator "total"}}</span></a></th>
+                <th scope="col" class="num col-share"><a class="sort" href="{{.SortURL "share"}}">Share<span class="sort-ind">{{.SortIndicator "share"}}</span></a></th>
+                {{if .CostEnabled}}<th scope="col" class="num"><a class="sort" href="{{.SortURL "cost"}}">Cost<span class="sort-ind">{{.SortIndicator "cost"}}</span></a></th>{{end}}
               </tr>
             </thead>
             <tbody>
@@ -109,17 +116,17 @@
           <table>
             <thead>
               <tr>
-                <th scope="col">Session</th>
-                <th scope="col">Title</th>
-                <th scope="col" class="col-status">Status</th>
-                <th scope="col" class="col-model">Model</th>
-                <th scope="col" class="col-project">Project</th>
-                <th scope="col" class="num col-context">Context</th>
-                <th scope="col" class="num col-input">Input</th>
-                <th scope="col" class="num col-output">Output</th>
-                <th scope="col" class="num">Total</th>
-                <th scope="col" class="num col-share">Share</th>
-                {{if .CostEnabled}}<th scope="col" class="num">Cost</th>{{end}}
+                <th scope="col"><a class="sort" href="{{.SortURL "id"}}">Session<span class="sort-ind">{{.SortIndicator "id"}}</span></a></th>
+                <th scope="col"><a class="sort" href="{{.SortURL "title"}}">Title<span class="sort-ind">{{.SortIndicator "title"}}</span></a></th>
+                <th scope="col" class="col-status"><a class="sort" href="{{.SortURL "status"}}">Status<span class="sort-ind">{{.SortIndicator "status"}}</span></a></th>
+                <th scope="col" class="col-model"><a class="sort" href="{{.SortURL "model"}}">Model<span class="sort-ind">{{.SortIndicator "model"}}</span></a></th>
+                <th scope="col" class="col-project"><a class="sort" href="{{.SortURL "project"}}">Project<span class="sort-ind">{{.SortIndicator "project"}}</span></a></th>
+                <th scope="col" class="num col-context"><a class="sort" href="{{.SortURL "context"}}">Context<span class="sort-ind">{{.SortIndicator "context"}}</span></a></th>
+                <th scope="col" class="num col-input"><a class="sort" href="{{.SortURL "input"}}">Input<span class="sort-ind">{{.SortIndicator "input"}}</span></a></th>
+                <th scope="col" class="num col-output"><a class="sort" href="{{.SortURL "output"}}">Output<span class="sort-ind">{{.SortIndicator "output"}}</span></a></th>
+                <th scope="col" class="num"><a class="sort" href="{{.SortURL "total"}}">Total<span class="sort-ind">{{.SortIndicator "total"}}</span></a></th>
+                <th scope="col" class="num col-share"><a class="sort" href="{{.SortURL "share"}}">Share<span class="sort-ind">{{.SortIndicator "share"}}</span></a></th>
+                {{if .CostEnabled}}<th scope="col" class="num"><a class="sort" href="{{.SortURL "cost"}}">Cost<span class="sort-ind">{{.SortIndicator "cost"}}</span></a></th>{{end}}
               </tr>
             </thead>
             <tbody>

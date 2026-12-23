@@ -1,0 +1,268 @@
+package main
+
+import (
+	"encoding/csv"
+	"encoding/json"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// writeListingFull writes a listing-summary.json with an explicit title and
+// optional updatedAt (unix ms), for tests that need control over those fields.
+func writeListingFull(t *testing.T, home, dir, id, parent, title string, usage Usage, updatedAtMs int64) {
+	t.Helper()
+	rootID := id
+	if parent != "" {
+		rootID = parent
+	}
+	session := map[string]any{
+		"id":              id,
+		"parentSessionId": parent,
+		"rootSessionId":   rootID,
+		"title":           title,
+		"status":          map[string]any{"type": "idle"},
+		"tokenUsage": map[string]any{
+			"inputTokens":       usage.InputTokens,
+			"outputTokens":      usage.OutputTokens,
+			"totalTokens":       usage.TotalTokens,
+			"cachedInputTokens": usage.CachedInputTokens,
+		},
+	}
+	if updatedAtMs != 0 {
+		session["createdAt"] = updatedAtMs - 60_000
+		session["updatedAt"] = updatedAtMs
+	}
+	doc := map[string]any{
+		"entry": map[string]any{
+			"session":  session,
+			"metadata": map[string]any{"cwd": "/tmp/" + id, "active_model": "test-model"},
+		},
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(home, "logs", "session", "unified", dir, "listing-summary.json"), string(data))
+}
+
+func TestBuildReportSort(t *testing.T) {
+	sessions := []Session{
+		{ID: "b", Title: "Beta", Usage: Usage{InputTokens: 300, TotalTokens: 300}},
+		{ID: "a", Title: "Alpha", Usage: Usage{InputTokens: 100, TotalTokens: 100}},
+		{ID: "c", Title: "Gamma", Usage: Usage{InputTokens: 200, TotalTokens: 200}},
+	}
+
+	// Default order remains total descending.
+	def, err := buildReport(t.TempDir(), sessions, nil, ReportOptions{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def.Sessions[0].ID != "b" {
+		t.Errorf("default sort = %s first, want b", def.Sessions[0].ID)
+	}
+
+	// Title ascending.
+	byTitle, err := buildReport(t.TempDir(), sessions, nil, ReportOptions{Sort: "title"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byTitle.Sessions[0].ID != "a" || byTitle.Sessions[2].ID != "c" {
+		t.Errorf("title asc order wrong: %v", ids(byTitle.Sessions))
+	}
+
+	// Input descending.
+	byInput, err := buildReport(t.TempDir(), sessions, nil, ReportOptions{Sort: "input", Desc: true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if byInput.Sessions[0].ID != "b" || byInput.Sessions[2].ID != "a" {
+		t.Errorf("input desc order wrong: %v", ids(byInput.Sessions))
+	}
+
+	// Groups sort too.
+	grouped, err := buildReport(t.TempDir(), sessions, nil, ReportOptions{GroupBy: "model", Sort: "key"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grouped.Groups) == 0 {
+		t.Fatal("expected groups")
+	}
+}
+
+func ids(sessions []Session) []string {
+	out := make([]string, len(sessions))
+	for i, s := range sessions {
+		out[i] = s.ID
+	}
+	return out
+}
+
+func TestWebSort(t *testing.T) {
+	home := t.TempDir()
+	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 100, TotalTokens: 100})
+	writeListing(t, home, "root-b", "root-b", "", Usage{InputTokens: 300, TotalTokens: 300})
+	writeListing(t, home, "root-c", "root-c", "", Usage{InputTokens: 200, TotalTokens: 200})
+	srv := newTestWebServer(t, home)
+
+	// Default: total descending → b, c, a.
+	_, body := get(t, srv.URL+"/")
+	assertOrder(t, body, "root-b", "root-c", "root-a")
+
+	// Sort by input ascending → a, c, b, with an ascending indicator.
+	_, body = get(t, srv.URL+"/?sort=input&dir=asc")
+	assertOrder(t, body, "root-a", "root-c", "root-b")
+	if !strings.Contains(body, "▲") {
+		t.Errorf("ascending sort indicator missing")
+	}
+
+	// Clicking the same column again toggles to descending.
+	_, body = get(t, srv.URL+"/?sort=input&dir=desc")
+	assertOrder(t, body, "root-b", "root-c", "root-a")
+	if !strings.Contains(body, "▼") {
+		t.Errorf("descending sort indicator missing")
+	}
+
+	// Sort links preserve other filters.
+	_, body = get(t, srv.URL+"/?session=root&sort=input")
+	if !strings.Contains(body, "session=root") || !strings.Contains(body, "sort=") {
+		t.Errorf("sort links should preserve filters:\n%s", body)
+	}
+
+	// Invalid sort fields are ignored.
+	code, _ := get(t, srv.URL+"/?sort=bogus")
+	if code != http.StatusOK {
+		t.Errorf("invalid sort field status = %d, want 200", code)
+	}
+}
+
+func assertOrder(t *testing.T, body string, first, second, third string) {
+	t.Helper()
+	i1 := strings.Index(body, first)
+	i2 := strings.Index(body, second)
+	i3 := strings.Index(body, third)
+	if i1 == -1 || i2 == -1 || i3 == -1 {
+		t.Fatalf("missing sessions in body (want %s, %s, %s)", first, second, third)
+	}
+	if !(i1 < i2 && i2 < i3) {
+		t.Errorf("wrong order: want %s < %s < %s, got indexes %d, %d, %d", first, second, third, i1, i2, i3)
+	}
+}
+
+func TestWebTitleSearch(t *testing.T) {
+	home := t.TempDir()
+	writeListingFull(t, home, "s1", "s1", "", "Alpha audit", Usage{InputTokens: 10, TotalTokens: 10}, 0)
+	writeListingFull(t, home, "s2", "s2", "", "Beta review", Usage{InputTokens: 20, TotalTokens: 20}, 0)
+	srv := newTestWebServer(t, home)
+
+	_, body := get(t, srv.URL+"/?q=alpha")
+	if !strings.Contains(body, "Alpha audit") {
+		t.Errorf("matching title missing:\n%s", body)
+	}
+	if strings.Contains(body, "Beta review") {
+		t.Errorf("title filter not applied:\n%s", body)
+	}
+
+	// Case-insensitive.
+	_, body = get(t, srv.URL+"/?q=ALPHA")
+	if !strings.Contains(body, "Alpha audit") {
+		t.Errorf("title search should be case-insensitive")
+	}
+}
+
+func TestWebExport(t *testing.T) {
+	home := t.TempDir()
+	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 100, TotalTokens: 100})
+	writeListing(t, home, "root-b", "root-b", "", Usage{InputTokens: 200, TotalTokens: 200})
+	srv := newTestWebServer(t, home)
+
+	// CSV export.
+	resp, err := http.Get(srv.URL + "/export?format=csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("csv export status = %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/csv") {
+		t.Errorf("csv Content-Type = %q", ct)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "attachment") {
+		t.Errorf("csv Content-Disposition = %q, want attachment", cd)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	rows, err := csv.NewReader(strings.NewReader(string(body))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exports ignore the row limit: header + both sessions even with top=1.
+	resp2, err := http.Get(srv.URL + "/export?format=csv&top=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	rows2, err := csv.NewReader(strings.NewReader(string(body2))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 || len(rows2) != 3 {
+		t.Errorf("export should include all filtered sessions: %d and %d rows", len(rows), len(rows2))
+	}
+	if rows[0][0] != "session_id" {
+		t.Errorf("unexpected CSV header: %v", rows[0])
+	}
+
+	// JSON export.
+	resp, err = http.Get(srv.URL + "/export?format=json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Errorf("json Content-Type = %q", ct)
+	}
+	jbody, _ := io.ReadAll(resp.Body)
+	var report Report
+	if err := json.Unmarshal(jbody, &report); err != nil {
+		t.Fatalf("invalid JSON export: %v", err)
+	}
+	if report.Summary.Sessions != 2 {
+		t.Errorf("JSON export sessions = %d, want 2", report.Summary.Sessions)
+	}
+
+	// Exports respect filters.
+	resp, err = http.Get(srv.URL + "/export?format=csv&project=/tmp/root-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fbody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(fbody), "root-b") {
+		t.Errorf("export should respect filters:\n%s", fbody)
+	}
+
+	// Invalid format.
+	code, _ := get(t, srv.URL+"/export?format=xml")
+	if code != http.StatusBadRequest {
+		t.Errorf("invalid format status = %d, want 400", code)
+	}
+}
+
+func TestWebExportLinksPresent(t *testing.T) {
+	home := t.TempDir()
+	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 1, TotalTokens: 1})
+	srv := newTestWebServer(t, home)
+
+	_, body := get(t, srv.URL+"/")
+	if !strings.Contains(body, "/export?") {
+		t.Errorf("export links missing from dashboard")
+	}
+	if !strings.Contains(body, "format=csv") || !strings.Contains(body, "format=json") {
+		t.Errorf("export links should offer csv and json")
+	}
+}
