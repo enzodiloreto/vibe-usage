@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -17,10 +18,12 @@ import (
 )
 
 // webFS bundles the web UI into the binary: no external files, no CDN, no
-// JavaScript — just a Go template and a hand-written stylesheet.
+// JavaScript — just Go templates and a hand-written stylesheet.
 //
-//go:embed web/index.html web/style.css
+//go:embed web
 var webFS embed.FS
+
+const themeCookie = "vibe-theme"
 
 type webServer struct {
 	opts        cliOptions
@@ -51,6 +54,7 @@ type sessionRow struct {
 	Total        string
 	Share        string
 	Cost         string
+	DetailURL    string
 	BarStyle     template.CSS
 }
 
@@ -77,6 +81,7 @@ type filterValues struct {
 }
 
 type indexData struct {
+	Title          string
 	GeneratedAt    string
 	VibeHome       string
 	Scope          string
@@ -90,12 +95,43 @@ type indexData struct {
 	Sessions       []sessionRow
 	Groups         []groupRow
 	CostEnabled    bool
+	Theme          string
+	ThemeMeta      string
+	ThemeAttr      string
+	Path           string
+}
+
+type detailRow struct {
+	Field string
+	Value string
+}
+
+type breakdownRow struct {
+	Name   string
+	Tokens string
+	Share  string
+}
+
+type sessionData struct {
+	Title          string
+	Heading        string
+	Error          string
+	Cards          []card
+	Details        []detailRow
+	BreakdownRows  []breakdownRow
+	CostEnabled    bool
+	Theme          string
+	ThemeMeta      string
+	ThemeAttr      string
+	Path           string
+	BackURL        string
+	RefreshSeconds int // always 0 on detail pages; required by the shared head template
 }
 
 func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Handler, error) {
-	tmpl, err := template.ParseFS(webFS, "web/index.html")
+	tmpl, err := template.ParseFS(webFS, "web/layout.html", "web/index.html", "web/session.html")
 	if err != nil {
-		return nil, fmt.Errorf("parse web template: %w", err)
+		return nil, fmt.Errorf("parse web templates: %w", err)
 	}
 	css, err := webFS.ReadFile("web/style.css")
 	if err != nil {
@@ -104,6 +140,8 @@ func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Ha
 	ws := &webServer{opts: opts, prices: prices, priceSource: priceSource, tmpl: tmpl, css: css}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", ws.handleIndex)
+	mux.HandleFunc("GET /session/{id}", ws.handleSession)
+	mux.HandleFunc("POST /theme", ws.handleTheme)
 	mux.HandleFunc("GET /static/style.css", ws.handleCSS)
 	return mux, nil
 }
@@ -157,6 +195,53 @@ func (ws *webServer) handleCSS(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(ws.css)
 }
 
+// theme returns the requested color theme: "system", "light", or "dark".
+func (ws *webServer) theme(r *http.Request) string {
+	cookie, err := r.Cookie(themeCookie)
+	if err != nil {
+		return "system"
+	}
+	switch cookie.Value {
+	case "light", "dark":
+		return cookie.Value
+	default:
+		return "system"
+	}
+}
+
+// handleTheme stores the theme choice in a cookie and redirects back to the
+// page the form came from. No JavaScript involved.
+func (ws *webServer) handleTheme(w http.ResponseWriter, r *http.Request) {
+	next := r.FormValue("next")
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		next = "/" // open-redirect guard
+	}
+	switch value := r.FormValue("value"); value {
+	case "light", "dark":
+		http.SetCookie(w, &http.Cookie{
+			Name:     themeCookie,
+			Value:    value,
+			Path:     "/",
+			MaxAge:   365 * 24 * 60 * 60,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	case "system":
+		http.SetCookie(w, &http.Cookie{
+			Name:     themeCookie,
+			Value:    "",
+			Path:     "/",
+			MaxAge:   -1,
+			HttpOnly: true,
+			SameSite: http.SameSiteLaxMode,
+		})
+	default:
+		http.Error(w, "invalid theme value", http.StatusBadRequest)
+		return
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
 func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	filters := filterValues{
@@ -187,6 +272,18 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
+	theme := ws.theme(r)
+	base := indexData{
+		Title:       "vibe-usage",
+		GeneratedAt: now.Format("2006-01-02 15:04:05 MST"),
+		VibeHome:    ws.opts.vibeHome,
+		Filters:     filters,
+		Theme:       theme,
+		ThemeMeta:   themeMeta(theme),
+		ThemeAttr:   themeAttr(theme),
+		Path:        r.URL.RequestURI(),
+	}
+
 	var since time.Time
 	switch filters.Period {
 	case "today":
@@ -209,15 +306,10 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	base := indexData{
-		GeneratedAt: now.Format("2006-01-02 15:04:05 MST"),
-		VibeHome:    ws.opts.vibeHome,
-		Filters:     filters,
-	}
 	sessions, loadWarnings, err := loadSessions(ws.opts.vibeHome)
 	if err != nil {
 		base.Error = err.Error()
-		ws.render(w, http.StatusInternalServerError, base)
+		ws.render(w, http.StatusInternalServerError, "index.html", base)
 		return
 	}
 	report, err := buildReport(ws.opts.vibeHome, sessions, loadWarnings, ReportOptions{
@@ -234,21 +326,66 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}, now)
 	if err != nil {
 		base.Error = err.Error()
-		ws.render(w, http.StatusBadRequest, base)
+		ws.render(w, http.StatusBadRequest, "index.html", base)
 		return
 	}
-	ws.render(w, http.StatusOK, buildIndexData(report, filters, project, refresh, now))
+	data := buildIndexData(report, filters, project, refresh, now, r.URL.RawQuery)
+	data.Theme = theme
+	data.ThemeMeta = themeMeta(theme)
+	data.ThemeAttr = themeAttr(theme)
+	data.Path = r.URL.RequestURI()
+	data.Title = "vibe-usage"
+	ws.render(w, http.StatusOK, "index.html", data)
 }
 
-func (ws *webServer) render(w http.ResponseWriter, status int, data indexData) {
+func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	theme := ws.theme(r)
+	data := sessionData{
+		Title:     "Session " + id + " · vibe-usage",
+		Heading:   id,
+		Theme:     theme,
+		ThemeMeta: themeMeta(theme),
+		ThemeAttr: themeAttr(theme),
+		Path:      r.URL.RequestURI(),
+		BackURL:   backURL(r),
+	}
+
+	sessions, _, err := loadSessions(ws.opts.vibeHome)
+	if err != nil {
+		data.Error = err.Error()
+		ws.render(w, http.StatusInternalServerError, "session.html", data)
+		return
+	}
+	matches := matchingSessions(sessions, id)
+	switch {
+	case len(matches) == 0:
+		data.Error = fmt.Sprintf("no session matches %q", id)
+		ws.render(w, http.StatusNotFound, "session.html", data)
+		return
+	case len(matches) > 1:
+		data.Error = fmt.Sprintf("session prefix %q matches %d sessions; use a longer prefix", id, len(matches))
+		ws.render(w, http.StatusBadRequest, "session.html", data)
+		return
+	}
+
+	s := matches[0]
+	var costUSD float64
+	if ws.opts.cost {
+		costUSD = costFor(s.Usage, ws.prices.priceFor(s.Model))
+	}
+	ws.render(w, http.StatusOK, "session.html", buildSessionData(s, ws.opts.cost, costUSD, ws.priceSource, r, theme))
+}
+
+func (ws *webServer) render(w http.ResponseWriter, status int, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	// If execution fails the status is already sent; there is nothing
 	// useful left to write.
-	_ = ws.tmpl.ExecuteTemplate(w, "index.html", data)
+	_ = ws.tmpl.ExecuteTemplate(w, name, data)
 }
 
-func buildIndexData(report Report, filters filterValues, project string, refresh int, now time.Time) indexData {
+func buildIndexData(report Report, filters filterValues, project string, refresh int, now time.Time, rawQuery string) indexData {
 	data := indexData{
 		GeneratedAt:    now.Format("2006-01-02 15:04:05 MST"),
 		VibeHome:       report.VibeHome,
@@ -284,16 +421,20 @@ func buildIndexData(report Report, filters filterValues, project string, refresh
 		data.GroupLabel = map[string]string{"model": "Model", "project": "Project", "day": "Day"}[report.Scope.GroupBy]
 		data.Groups = buildGroupRows(report)
 	} else {
-		data.Sessions = buildSessionRows(report)
+		data.Sessions = buildSessionRows(report, rawQuery)
 	}
 	return data
 }
 
-func buildSessionRows(report Report) []sessionRow {
+func buildSessionRows(report Report, rawQuery string) []sessionRow {
 	maxTotal := maxSessionTotal(report.Sessions)
 	rows := make([]sessionRow, 0, len(report.Sessions))
 	for _, s := range report.Sessions {
 		project := orDash(s.WorkingDirectory)
+		detailURL := "/session/" + url.PathEscape(s.ID)
+		if rawQuery != "" {
+			detailURL += "?" + rawQuery
+		}
 		row := sessionRow{
 			ID:           s.ID,
 			IDShort:      truncate(s.ID, 14),
@@ -307,6 +448,7 @@ func buildSessionRows(report Report) []sessionRow {
 			Output:       formatInt(s.Usage.OutputTokens),
 			Total:        formatInt(s.Usage.TotalTokens),
 			Share:        shareOf(s.Usage.TotalTokens, report.Summary.TotalTokens),
+			DetailURL:    detailURL,
 			BarStyle:     barStyle(s.Usage.TotalTokens, maxTotal),
 		}
 		if s.Context != nil {
@@ -344,6 +486,104 @@ func buildGroupRows(report Report) []groupRow {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+func buildSessionData(s Session, costEnabled bool, costUSD float64, priceSource string, r *http.Request, theme string) sessionData {
+	heading := s.Title
+	if heading == "" {
+		heading = s.ID
+	}
+	data := sessionData{
+		Title:       heading + " · vibe-usage",
+		Heading:     heading,
+		Theme:       theme,
+		ThemeMeta:   themeMeta(theme),
+		ThemeAttr:   themeAttr(theme),
+		Path:        r.URL.RequestURI(),
+		BackURL:     backURL(r),
+		CostEnabled: costEnabled,
+	}
+
+	cachedSub := ""
+	if s.Usage.InputTokens > 0 {
+		hitRate := float64(s.Usage.CachedInputTokens) / float64(s.Usage.InputTokens)
+		cachedSub = fmt.Sprintf("%.1f%% cache hit rate", hitRate*100)
+	}
+	data.Cards = []card{
+		{Label: "Total tokens", Value: formatInt(s.Usage.TotalTokens)},
+		{Label: "Input tokens", Value: formatInt(s.Usage.InputTokens)},
+		{Label: "Output tokens", Value: formatInt(s.Usage.OutputTokens)},
+		{Label: "Cached input", Value: formatInt(s.Usage.CachedInputTokens), Sub: cachedSub},
+	}
+	if s.Context != nil {
+		data.Cards = append(data.Cards, card{Label: "Context tokens", Value: formatInt(s.Context.TotalTokens), Sub: "current window"})
+	}
+	if costEnabled {
+		data.Cards = append(data.Cards, card{Label: "Estimated cost", Value: fmt.Sprintf("$%.2f", costUSD), Sub: priceSource})
+	}
+
+	data.Details = []detailRow{
+		{Field: "Session ID", Value: s.ID},
+		{Field: "Title", Value: orDash(s.Title)},
+		{Field: "Status", Value: orDash(s.Status)},
+		{Field: "Model", Value: orDash(s.Model)},
+		{Field: "Project", Value: orDash(s.WorkingDirectory)},
+		{Field: "Root session", Value: orDash(s.RootID)},
+		{Field: "Parent session", Value: orDash(s.ParentID)},
+		{Field: "Created", Value: formatTime(s.CreatedAt)},
+		{Field: "Last active", Value: formatTime(s.LastActive)},
+		{Field: "Source file", Value: s.Source},
+		{Field: "Archived", Value: yesNo(s.Archived)},
+	}
+
+	if s.ContextBreakdown != nil {
+		b := s.ContextBreakdown
+		total := b.System + b.Tools + b.Skills + b.Conversation
+		data.BreakdownRows = []breakdownRow{
+			{Name: "system", Tokens: formatInt(b.System), Share: shareOf(b.System, total)},
+			{Name: "tools", Tokens: formatInt(b.Tools), Share: shareOf(b.Tools, total)},
+			{Name: "skills", Tokens: formatInt(b.Skills), Share: shareOf(b.Skills, total)},
+			{Name: "conversation", Tokens: formatInt(b.Conversation), Share: shareOf(b.Conversation, total)},
+		}
+	}
+	return data
+}
+
+// backURL points back to the dashboard, preserving the current query string
+// so filtered views survive the round trip to a detail page and back.
+func backURL(r *http.Request) string {
+	if r.URL.RawQuery != "" {
+		return "/?" + r.URL.RawQuery
+	}
+	return "/"
+}
+
+func themeMeta(theme string) string {
+	if theme == "system" {
+		return "light dark"
+	}
+	return theme
+}
+
+func themeAttr(theme string) string {
+	if theme == "system" {
+		return ""
+	}
+	return theme
+}
+
+func formatTime(t *time.Time) string {
+	if t == nil {
+		return "-"
+	}
+	return t.Local().Format("2006-01-02 15:04:05 MST")
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
 }
 
 func maxSessionTotal(sessions []Session) int64 {

@@ -1,18 +1,14 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  {{if .RefreshSeconds}}<meta http-equiv="refresh" content="{{.RefreshSeconds}}">{{end}}
-  <title>vibe-usage</title>
-  <link rel="stylesheet" href="/static/style.css">
-</head>
+<html lang="en"{{if .ThemeAttr}} data-theme="{{.ThemeAttr}}"{{end}}>
+{{template "head" .}}
 <body>
 <div class="container">
   <header>
-    <h1>vibe-usage</h1>
-    <p class="meta">Generated {{.GeneratedAt}} &middot; {{.VibeHome}}{{if .Scope}} &middot; {{.Scope}}{{end}}</p>
+    <div>
+      <h1>vibe-usage</h1>
+      <p class="meta">Generated {{.GeneratedAt}} &middot; {{.VibeHome}}{{if .Scope}} &middot; {{.Scope}}{{end}}</p>
+    </div>
+    {{template "themeform" .}}
   </header>
   <main>
     {{if .Error}}
@@ -129,7 +125,7 @@
             <tbody>
               {{range .Sessions}}
               <tr>
-                <td><code title="{{.ID}}">{{.IDShort}}</code></td>
+                <td><a class="row-link" href="{{.DetailURL}}"><code title="{{.ID}}">{{.IDShort}}</code></a></td>
                 <td>{{.Title}}</td>
                 <td>{{.Status}}</td>
                 <td>{{.Model}}</td>
@@ -152,7 +148,7 @@
     {{end}}
   </main>
   <footer>
-    <p>vibe-usage web UI &middot; server-rendered by Go, no JavaScript &middot; light/dark theme follows your OS setting</p>
+    <p>vibe-usage web UI &middot; server-rendered by Go, no JavaScript &middot; click a session row for details</p>
   </footer>
 </div>
 </body>

@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en"{{if .ThemeAttr}} data-theme="{{.ThemeAttr}}"{{end}}>
+{{template "head" .}}
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1>{{.Heading}}</h1>
+      <p class="meta"><a class="backlink" href="{{.BackURL}}">&larr; Back to dashboard</a></p>
+    </div>
+    {{template "themeform" .}}
+  </header>
+  <main>
+    {{if .Error}}
+    <section class="error" role="alert"><strong>Error:</strong> {{.Error}}</section>
+    {{else}}
+      {{if .Cards}}
+      <section class="cards" aria-label="Usage">
+        {{range .Cards}}
+        <div class="card">
+          <span class="label">{{.Label}}</span>
+          <span class="value">{{.Value}}</span>
+          {{if .Sub}}<span class="sub">{{.Sub}}</span>{{end}}
+        </div>
+        {{end}}
+      </section>
+      {{end}}
+      <h2>Session details</h2>
+      <div class="table-wrap">
+        <table class="details">
+          <tbody>
+            {{range .Details}}
+            <tr><th scope="row">{{.Field}}</th><td>{{.Value}}</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{if .BreakdownRows}}
+      <h2>Context breakdown</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Category</th>
+              <th scope="col" class="num">Tokens</th>
+              <th scope="col" class="num">Share</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .BreakdownRows}}
+            <tr>
+              <td>{{.Name}}</td>
+              <td class="num">{{.Tokens}}</td>
+              <td class="num">{{.Share}}</td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{end}}
+      <p class="meta">Token counters are cumulative over the session's lifetime.</p>
+    {{end}}
+  </main>
+  <footer>
+    <p>vibe-usage web UI &middot; server-rendered by Go, no JavaScript</p>
+  </footer>
+</div>
+</body>
+</html>

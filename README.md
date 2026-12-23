@@ -123,10 +123,14 @@ stylesheet are embedded in the binary via `go:embed`. It offers:
 - summary cards (sessions, tokens, cache hit rate, context, cost with `--cost`)
 - a filter form (GET, no JS): session prefix, project, period, grouping,
   top N, roots-only, archived
+- **click any session row** for a detail page: usage cards, full metadata
+  (IDs, model, project, timestamps, source file), and the context breakdown;
+  the back link preserves your filters
+- a **theme switch** (System / Light / Dark) in the header, persisted in a
+  cookie via a small POST form — no JavaScript; System follows the OS setting
 - CSS bar charts in the Total column (decorative; the numbers are also text)
-- light/dark themes that follow the OS setting, via `color-scheme`,
-  `light-dark()`, and a `prefers-color-scheme` fallback — no theme toggle,
-  no flash of un-themed content
+- light/dark themes via `color-scheme` + `light-dark()`; the manual override
+  sets `data-theme` on `<html>`, which switches every token at once
 - optional auto-refresh through the Refresh select (a `<meta refresh>` tag,
   still no JS)
 

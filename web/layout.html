@@ -1,0 +1,19 @@
+{{define "head"}}
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="{{.ThemeMeta}}">
+  {{if .RefreshSeconds}}<meta http-equiv="refresh" content="{{.RefreshSeconds}}">{{end}}
+  <title>{{.Title}}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+{{end}}
+
+{{define "themeform"}}
+<form method="post" action="/theme" class="theme-switch" aria-label="Color theme">
+  <input type="hidden" name="next" value="{{.Path}}">
+  <button type="submit" name="value" value="system"{{if eq .Theme "system"}} class="active" aria-pressed="true"{{end}}>System</button>
+  <button type="submit" name="value" value="light"{{if eq .Theme "light"}} class="active" aria-pressed="true"{{end}}>Light</button>
+  <button type="submit" name="value" value="dark"{{if eq .Theme "dark"}} class="active" aria-pressed="true"{{end}}>Dark</button>
+</form>
+{{end}}
