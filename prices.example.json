@@ -1,0 +1,9 @@
+{
+  "default": { "input": 1.5, "output": 7.5, "cached_input": 0.15 },
+  "models": {
+    "mistral-5-0-flash": { "input": 0.5, "output": 2.0, "cached_input": 0.05 },
+    "mistral-5-0-nano": { "input": 0.1, "output": 0.4, "cached_input": 0.01 },
+    "mistral-large-4-0": { "input": 1.0, "output": 3.5, "cached_input": 0.1 },
+    "mistral-medium-latest": { "input": 1.5, "output": 7.5, "cached_input": 0.15 }
+  }
+}

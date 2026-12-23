@@ -19,30 +19,53 @@ type Usage struct {
 }
 
 type Session struct {
-	ID               string `json:"id"`
-	ParentID         string `json:"parent_id,omitempty"`
-	RootID           string `json:"root_id,omitempty"`
-	Title            string `json:"title,omitempty"`
-	Status           string `json:"status,omitempty"`
-	Model            string `json:"model,omitempty"`
-	WorkingDirectory string `json:"working_directory,omitempty"`
-	Usage            Usage  `json:"usage"`
-	Source           string `json:"source"`
+	ID               string     `json:"id"`
+	ParentID         string     `json:"parent_id,omitempty"`
+	RootID           string     `json:"root_id,omitempty"`
+	Title            string     `json:"title,omitempty"`
+	Status           string     `json:"status,omitempty"`
+	Model            string     `json:"model,omitempty"`
+	WorkingDirectory string     `json:"working_directory,omitempty"`
+	LastActive       *time.Time `json:"last_active,omitempty"`
+	Usage            Usage      `json:"usage"`
+	CostUSD          float64    `json:"cost_usd,omitempty"`
+	Source           string     `json:"source"`
+}
+
+// activeTime returns the session's last activity timestamp, or the zero time
+// when unknown.
+func (s Session) activeTime() time.Time {
+	if s.LastActive != nil {
+		return *s.LastActive
+	}
+	return time.Time{}
 }
 
 type Summary struct {
-	Sessions          int   `json:"sessions"`
-	RootSessions      int   `json:"root_sessions"`
-	ChildSessions     int   `json:"child_sessions"`
-	InputTokens       int64 `json:"input_tokens"`
-	OutputTokens      int64 `json:"output_tokens"`
-	TotalTokens       int64 `json:"total_tokens"`
-	CachedInputTokens int64 `json:"cached_input_tokens"`
+	Sessions          int     `json:"sessions"`
+	RootSessions      int     `json:"root_sessions"`
+	ChildSessions     int     `json:"child_sessions"`
+	InputTokens       int64   `json:"input_tokens"`
+	OutputTokens      int64   `json:"output_tokens"`
+	TotalTokens       int64   `json:"total_tokens"`
+	CachedInputTokens int64   `json:"cached_input_tokens"`
+	CacheHitRate      float64 `json:"cache_hit_rate"`
+	CostUSD           float64 `json:"cost_usd,omitempty"`
 }
 
 type Scope struct {
-	Session   string `json:"session,omitempty"`
-	RootsOnly bool   `json:"roots_only"`
+	Session   string     `json:"session,omitempty"`
+	RootsOnly bool       `json:"roots_only"`
+	Since     *time.Time `json:"since,omitempty"`
+	Top       int        `json:"top,omitempty"`
+	GroupBy   string     `json:"group_by,omitempty"`
+}
+
+type Group struct {
+	Key      string  `json:"key"`
+	Sessions int     `json:"sessions"`
+	Usage    Usage   `json:"usage"`
+	CostUSD  float64 `json:"cost_usd,omitempty"`
 }
 
 type Report struct {
@@ -51,12 +74,21 @@ type Report struct {
 	Scope       Scope     `json:"scope"`
 	Summary     Summary   `json:"summary"`
 	Sessions    []Session `json:"sessions"`
+	Groups      []Group   `json:"groups,omitempty"`
+	CostEnabled bool      `json:"cost_enabled,omitempty"`
+	PriceSource string    `json:"price_source,omitempty"`
 	Warnings    []string  `json:"warnings,omitempty"`
 }
 
 type ReportOptions struct {
-	Session   string
-	RootsOnly bool
+	Session     string
+	RootsOnly   bool
+	Since       time.Time // zero means no time filter
+	Top         int       // zero means no limit
+	GroupBy     string    // "", "model", "project", or "day"
+	Cost        bool
+	Prices      PriceTable
+	PriceSource string
 }
 
 type listingFile struct {
@@ -66,6 +98,8 @@ type listingFile struct {
 			ParentSessionID string `json:"parentSessionId"`
 			RootSessionID   string `json:"rootSessionId"`
 			Title           string `json:"title"`
+			CreatedAt       int64  `json:"createdAt"`
+			UpdatedAt       int64  `json:"updatedAt"`
 			Status          struct {
 				Type string `json:"type"`
 			} `json:"status"`
@@ -87,6 +121,9 @@ type metaFile struct {
 	SessionID       string `json:"session_id"`
 	ParentSessionID string `json:"parent_session_id"`
 	Title           string `json:"title"`
+	StartTime       string `json:"start_time"`
+	EndTime         string `json:"end_time"`
+	BumpedAt        string `json:"bumped_at"`
 	Environment     struct {
 		WorkingDirectory string `json:"working_directory"`
 	} `json:"environment"`
@@ -103,60 +140,152 @@ type metaFile struct {
 	} `json:"token_usage"`
 }
 
+// fileStamp identifies a file version for cache invalidation.
+type fileStamp struct {
+	modTime time.Time
+	size    int64
+	exists  bool
+}
+
+func stampFile(path string) fileStamp {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileStamp{}
+	}
+	return fileStamp{modTime: info.ModTime(), size: info.Size(), exists: true}
+}
+
+// sameFile reports whether two stamps refer to the same file version.
+func (s fileStamp) sameFile(o fileStamp) bool {
+	if s.exists != o.exists {
+		return false
+	}
+	if !s.exists {
+		return true
+	}
+	return s.size == o.size && s.modTime.UnixNano() == o.modTime.UnixNano()
+}
+
+type cacheEntry struct {
+	listing  fileStamp
+	meta     fileStamp
+	session  Session
+	source   string
+	warnings []string
+}
+
+// sessionCache caches parsed sessions by directory, invalidated by file
+// stamps, so watch mode does not re-read unchanged files on every tick.
+type sessionCache map[string]cacheEntry
+
 func loadSessions(vibeHome string) ([]Session, []string, error) {
+	return loadSessionsCached(vibeHome, nil)
+}
+
+func loadSessionsCached(vibeHome string, cache sessionCache) ([]Session, []string, error) {
 	root := filepath.Join(vibeHome, "logs", "session", "unified")
 	entries, err := os.ReadDir(root)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, fmt.Errorf("no Vibe session logs found at %s; run vibe once first or pass --vibe-home with the correct path", root)
+		}
 		return nil, nil, fmt.Errorf("read session log directory %s: %w", root, err)
 	}
 
 	var sessions []Session
 	var warnings []string
+	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		session, source, sessionWarnings := readSessionDir(filepath.Join(root, entry.Name()))
-		warnings = append(warnings, sessionWarnings...)
-		if source == "" {
+		dir := filepath.Join(root, entry.Name())
+		seen[dir] = true
+		listingStamp := stampFile(filepath.Join(dir, "listing-summary.json"))
+		metaStamp := stampFile(filepath.Join(dir, "meta.json"))
+
+		if cache != nil {
+			if cached, ok := cache[dir]; ok &&
+				cached.listing.sameFile(listingStamp) &&
+				cached.meta.sameFile(metaStamp) {
+				warnings = append(warnings, cached.warnings...)
+				if cached.source == "" {
+					continue
+				}
+				sessions = append(sessions, cached.session)
+				continue
+			}
+		}
+
+		result := readSessionDir(dir, listingStamp, metaStamp)
+		warnings = append(warnings, result.warnings...)
+		if cache != nil {
+			cache[dir] = cacheEntry{
+				listing:  listingStamp,
+				meta:     metaStamp,
+				session:  result.session,
+				source:   result.source,
+				warnings: result.warnings,
+			}
+		}
+		if result.source == "" {
 			continue
 		}
-		session.Source = source
-		sessions = append(sessions, session)
+		sessions = append(sessions, result.session)
+	}
+
+	if cache != nil {
+		for dir := range cache {
+			if !seen[dir] {
+				delete(cache, dir)
+			}
+		}
 	}
 	return sessions, warnings, nil
 }
 
-func readSessionDir(dir string) (Session, string, []string) {
-	var warnings []string
+type readResult struct {
+	session  Session
+	source   string
+	warnings []string
+}
+
+func readSessionDir(dir string, listingStamp, metaStamp fileStamp) readResult {
+	var result readResult
 	listingPath := filepath.Join(dir, "listing-summary.json")
 	listingData, listingErr := os.ReadFile(listingPath)
 	if listingErr == nil {
-		session, err := parseListingSummary(listingData, filepath.Base(dir))
+		session, err := parseListingSummary(listingData, filepath.Base(dir), listingStamp.modTime)
 		if err == nil {
-			return session, "listing-summary.json", warnings
+			session.Source = "listing-summary.json"
+			result.session = session
+			result.source = session.Source
+			return result
 		}
-		warnings = append(warnings, fmt.Sprintf("%s: %v", listingPath, err))
+		result.warnings = append(result.warnings, fmt.Sprintf("%s: %v", listingPath, err))
 	} else if !errors.Is(listingErr, os.ErrNotExist) {
-		warnings = append(warnings, fmt.Sprintf("read %s: %v", listingPath, listingErr))
+		result.warnings = append(result.warnings, fmt.Sprintf("read %s: %v", listingPath, listingErr))
 	}
 
 	metaPath := filepath.Join(dir, "meta.json")
 	metaData, metaErr := os.ReadFile(metaPath)
 	if metaErr == nil {
-		session, err := parseMeta(metaData, filepath.Base(dir))
+		session, err := parseMeta(metaData, filepath.Base(dir), metaStamp.modTime)
 		if err == nil {
-			return session, "meta.json", warnings
+			session.Source = "meta.json"
+			result.session = session
+			result.source = session.Source
+			return result
 		}
-		warnings = append(warnings, fmt.Sprintf("%s: %v", metaPath, err))
+		result.warnings = append(result.warnings, fmt.Sprintf("%s: %v", metaPath, err))
 	} else if !errors.Is(metaErr, os.ErrNotExist) {
-		warnings = append(warnings, fmt.Sprintf("read %s: %v", metaPath, metaErr))
+		result.warnings = append(result.warnings, fmt.Sprintf("read %s: %v", metaPath, metaErr))
 	}
 
-	return Session{}, "", warnings
+	return result
 }
 
-func parseListingSummary(data []byte, fallbackID string) (Session, error) {
+func parseListingSummary(data []byte, fallbackID string, modTime time.Time) (Session, error) {
 	var doc listingFile
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return Session{}, fmt.Errorf("parse listing summary: %w", err)
@@ -174,6 +303,13 @@ func parseListingSummary(data []byte, fallbackID string) (Session, error) {
 	if rootID == "" && raw.ParentSessionID == "" {
 		rootID = id
 	}
+	lastActive := modTime
+	switch {
+	case raw.UpdatedAt != 0:
+		lastActive = time.UnixMilli(raw.UpdatedAt)
+	case raw.CreatedAt != 0:
+		lastActive = time.UnixMilli(raw.CreatedAt)
+	}
 	return Session{
 		ID:               id,
 		ParentID:         raw.ParentSessionID,
@@ -182,6 +318,7 @@ func parseListingSummary(data []byte, fallbackID string) (Session, error) {
 		Status:           raw.Status.Type,
 		Model:            doc.Entry.Metadata.ActiveModel,
 		WorkingDirectory: doc.Entry.Metadata.CWD,
+		LastActive:       timePtr(lastActive),
 		Usage: Usage{
 			InputTokens:       raw.TokenUsage.InputTokens,
 			OutputTokens:      raw.TokenUsage.OutputTokens,
@@ -191,7 +328,7 @@ func parseListingSummary(data []byte, fallbackID string) (Session, error) {
 	}, nil
 }
 
-func parseMeta(data []byte, fallbackID string) (Session, error) {
+func parseMeta(data []byte, fallbackID string, modTime time.Time) (Session, error) {
 	var doc metaFile
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return Session{}, fmt.Errorf("parse meta: %w", err)
@@ -216,6 +353,13 @@ func parseMeta(data []byte, fallbackID string) (Session, error) {
 	if workingDirectory == "" {
 		workingDirectory = doc.OriginDirectory
 	}
+	lastActive := modTime
+	for _, raw := range []string{doc.EndTime, doc.BumpedAt, doc.StartTime} {
+		if t := parseTimeField(raw); !t.IsZero() {
+			lastActive = t
+			break
+		}
+	}
 	return Session{
 		ID:               id,
 		ParentID:         doc.ParentSessionID,
@@ -223,6 +367,7 @@ func parseMeta(data []byte, fallbackID string) (Session, error) {
 		Title:            doc.Title,
 		Model:            model,
 		WorkingDirectory: workingDirectory,
+		LastActive:       timePtr(lastActive),
 		Usage: Usage{
 			InputTokens:       doc.TokenUsage.InputTokens,
 			OutputTokens:      doc.TokenUsage.OutputTokens,
@@ -230,6 +375,26 @@ func parseMeta(data []byte, fallbackID string) (Session, error) {
 			CachedInputTokens: doc.TokenUsage.CachedInputTokens,
 		},
 	}, nil
+}
+
+// parseTimeField parses an RFC3339 timestamp; empty or invalid input yields
+// the zero time.
+func parseTimeField(raw string) time.Time {
+	if raw == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
 }
 
 func totalTokens(total, input, output int64) int64 {
@@ -264,6 +429,26 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		return Report{}, fmt.Errorf("session %q is excluded by --roots-only", opts.Session)
 	}
 
+	allWarnings := append([]string(nil), warnings...)
+	if !opts.Since.IsZero() {
+		var kept []Session
+		unknown := 0
+		for _, session := range selected {
+			active := session.activeTime()
+			if active.IsZero() {
+				unknown++
+				continue
+			}
+			if !active.Before(opts.Since) {
+				kept = append(kept, session)
+			}
+		}
+		if unknown > 0 {
+			allWarnings = append(allWarnings, fmt.Sprintf("%d session(s) have no timestamp and were excluded by the time filter", unknown))
+		}
+		selected = kept
+	}
+
 	selected = append([]Session(nil), selected...)
 	sort.Slice(selected, func(i, j int) bool {
 		if selected[i].Usage.TotalTokens == selected[j].Usage.TotalTokens {
@@ -272,13 +457,32 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		return selected[i].Usage.TotalTokens > selected[j].Usage.TotalTokens
 	})
 
+	if opts.Cost {
+		for i := range selected {
+			selected[i].CostUSD = costFor(selected[i].Usage, opts.Prices.priceFor(selected[i].Model))
+		}
+	}
+
 	report := Report{
 		VibeHome:    vibeHome,
 		GeneratedAt: now.UTC(),
-		Scope:       Scope{Session: opts.Session, RootsOnly: opts.RootsOnly},
+		Scope:       Scope{Session: opts.Session, RootsOnly: opts.RootsOnly, Top: opts.Top, GroupBy: opts.GroupBy},
 		Sessions:    selected,
-		Warnings:    append([]string(nil), warnings...),
+		CostEnabled: opts.Cost,
+		PriceSource: opts.PriceSource,
+		Warnings:    allWarnings,
 	}
+	if report.Sessions == nil {
+		report.Sessions = []Session{}
+	}
+	if !opts.Since.IsZero() {
+		since := opts.Since
+		report.Scope.Since = &since
+	}
+	if opts.Top > 0 && len(selected) > opts.Top {
+		report.Sessions = selected[:opts.Top]
+	}
+
 	report.Summary.Sessions = len(selected)
 	for _, session := range selected {
 		if session.ParentID == "" {
@@ -290,8 +494,62 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		report.Summary.OutputTokens += session.Usage.OutputTokens
 		report.Summary.TotalTokens += session.Usage.TotalTokens
 		report.Summary.CachedInputTokens += session.Usage.CachedInputTokens
+		report.Summary.CostUSD += session.CostUSD
+	}
+	if report.Summary.InputTokens > 0 {
+		report.Summary.CacheHitRate = float64(report.Summary.CachedInputTokens) / float64(report.Summary.InputTokens)
+	}
+
+	if opts.GroupBy != "" {
+		report.Groups = buildGroups(selected, opts.GroupBy)
 	}
 	return report, nil
+}
+
+func buildGroups(sessions []Session, groupBy string) []Group {
+	index := make(map[string]int)
+	var groups []Group
+	for _, session := range sessions {
+		key := groupKey(session, groupBy)
+		i, ok := index[key]
+		if !ok {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, Group{Key: key})
+		}
+		g := &groups[i]
+		g.Sessions++
+		g.Usage.InputTokens += session.Usage.InputTokens
+		g.Usage.OutputTokens += session.Usage.OutputTokens
+		g.Usage.TotalTokens += session.Usage.TotalTokens
+		g.Usage.CachedInputTokens += session.Usage.CachedInputTokens
+		g.CostUSD += session.CostUSD
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].Usage.TotalTokens == groups[j].Usage.TotalTokens {
+			return groups[i].Key < groups[j].Key
+		}
+		return groups[i].Usage.TotalTokens > groups[j].Usage.TotalTokens
+	})
+	return groups
+}
+
+func groupKey(session Session, groupBy string) string {
+	switch groupBy {
+	case "model":
+		if session.Model != "" {
+			return session.Model
+		}
+	case "project":
+		if session.WorkingDirectory != "" {
+			return session.WorkingDirectory
+		}
+	case "day":
+		if active := session.activeTime(); !active.IsZero() {
+			return active.Local().Format("2006-01-02")
+		}
+	}
+	return "(unknown)"
 }
 
 func matchingSessions(sessions []Session, idOrPrefix string) []Session {
