@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -57,6 +58,34 @@ func TestHistorySnapshotRoundTrip(t *testing.T) {
 	}
 	if lines := bytes.Count(data, []byte{'\n'}); lines != 2 {
 		t.Fatalf("JSONL lines = %d, want 2", lines)
+	}
+}
+
+func TestHistoryEventsHandleNewSessionsAndResets(t *testing.T) {
+	t0 := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	t2 := t1.Add(time.Hour)
+	snapshots := []historySnapshot{
+		historyTestSnapshot(t0, historyTestSession("a", Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110, CachedInputTokens: 50})),
+		historyTestSnapshot(t1,
+			historyTestSession("a", Usage{InputTokens: 150, OutputTokens: 15, TotalTokens: 165, CachedInputTokens: 80}),
+			historyTestSession("b", Usage{InputTokens: 20, OutputTokens: 2, TotalTokens: 22}),
+		),
+		historyTestSnapshot(t2, historyTestSession("a", Usage{InputTokens: 5, OutputTokens: 1, TotalTokens: 6, CachedInputTokens: 2})),
+	}
+	events, warnings := makeHistoryEvents(snapshots)
+	if len(events) != 3 {
+		t.Fatalf("got %d events, want 3: %+v", len(events), events)
+	}
+	if events[0].session.Usage.TotalTokens != 55 || events[1].session.Usage.TotalTokens != 22 || events[2].session.Usage.TotalTokens != 6 {
+		t.Fatalf("unexpected event deltas: %+v", events)
+	}
+	if !events[2].reset {
+		t.Error("decreasing counters should be marked as a reset")
+	}
+	joined := strings.Join(warnings, "\n")
+	if !strings.Contains(joined, "reset") {
+		t.Errorf("reset warning missing: %v", warnings)
 	}
 }
 

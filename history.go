@@ -438,3 +438,145 @@ func recordHistorySnapshot(path, legacyPath string, sessions []Session, now time
 	return result, nil
 }
 
+// historyUsageDelta subtracts cumulative counters. A full primary-counter
+// reset starts a new epoch and counts the current counters from zero. An
+// isolated decrease (for example, a cached-input correction) clamps only that
+// field, avoiding phantom input/output tokens and inflated costs. The boolean
+// reports whether any field decreased so the caller can emit a warning.
+func historyUsageDelta(previous, current Usage) (Usage, bool) {
+	decreased := current.InputTokens < previous.InputTokens ||
+		current.OutputTokens < previous.OutputTokens ||
+		current.TotalTokens < previous.TotalTokens ||
+		current.CachedInputTokens < previous.CachedInputTokens
+	if !decreased {
+		return Usage{
+			InputTokens:       current.InputTokens - previous.InputTokens,
+			OutputTokens:      current.OutputTokens - previous.OutputTokens,
+			TotalTokens:       current.TotalTokens - previous.TotalTokens,
+			CachedInputTokens: current.CachedInputTokens - previous.CachedInputTokens,
+		}, false
+	}
+
+	fullReset := current.TotalTokens < previous.TotalTokens &&
+		current.InputTokens <= previous.InputTokens &&
+		current.OutputTokens <= previous.OutputTokens &&
+		(current.InputTokens < previous.InputTokens || current.OutputTokens < previous.OutputTokens)
+	if fullReset {
+		return current, true
+	}
+	return Usage{
+		InputTokens:       nonNegativeHistoryDelta(current.InputTokens, previous.InputTokens),
+		OutputTokens:      nonNegativeHistoryDelta(current.OutputTokens, previous.OutputTokens),
+		TotalTokens:       nonNegativeHistoryDelta(current.TotalTokens, previous.TotalTokens),
+		CachedInputTokens: nonNegativeHistoryDelta(current.CachedInputTokens, previous.CachedInputTokens),
+	}, true
+}
+
+func nonNegativeHistoryDelta(current, previous int64) int64 {
+	if current < previous {
+		return 0
+	}
+	return current - previous
+}
+
+func negativeHistoryUsage(usage Usage) bool {
+	return usage.InputTokens < 0 || usage.OutputTokens < 0 || usage.TotalTokens < 0 || usage.CachedInputTokens < 0
+}
+
+type historySighting struct {
+	session Session
+	at      time.Time
+}
+
+// makeHistoryEvents converts consecutive sightings of each session into
+// deltas. The first snapshot is always a baseline. Usually sightings are
+// adjacent snapshots; if a session is temporarily missing, its next delta is
+// measured from its last valid sighting instead of counting its lifetime again.
+func makeHistoryEvents(snapshots []historySnapshot) ([]historyEvent, []string) {
+	if len(snapshots) < 2 {
+		return nil, nil
+	}
+	var events []historyEvent
+	var warnings []string
+	lastSeen := make(map[string]historySighting)
+	for _, session := range snapshots[0].Sessions {
+		if _, duplicate := lastSeen[session.ID]; duplicate {
+			warnings = append(warnings, fmt.Sprintf("session %s appears more than once in history record 1; duplicate was skipped", session.ID))
+			continue
+		}
+		if negativeHistoryUsage(session.Usage) {
+			warnings = append(warnings, fmt.Sprintf("session %s has negative counters in history record 1; its record was skipped", session.ID))
+			lastSeen[session.ID] = historySighting{session: session, at: snapshots[0].RecordedAt}
+			continue
+		}
+		lastSeen[session.ID] = historySighting{session: session, at: snapshots[0].RecordedAt}
+	}
+	for i := 1; i < len(snapshots); i++ {
+		if snapshots[i].RecordedAt.Before(snapshots[i-1].RecordedAt) {
+			warnings = append(warnings, fmt.Sprintf("history timestamp moved backwards at record %d; deltas follow append order", i+1))
+		}
+		previous := make(map[string]bool, len(snapshots[i-1].Sessions))
+		for _, session := range snapshots[i-1].Sessions {
+			previous[session.ID] = true
+		}
+		currentIDs := make(map[string]bool, len(snapshots[i].Sessions))
+		for _, current := range snapshots[i].Sessions {
+			if currentIDs[current.ID] {
+				warnings = append(warnings, fmt.Sprintf("session %s appears more than once in history record %d; duplicate was skipped", current.ID, i+1))
+				continue
+			}
+			currentIDs[current.ID] = true
+			prior, existed := lastSeen[current.ID]
+			reappeared := existed && !previous[current.ID]
+			if negativeHistoryUsage(current.Usage) {
+				warnings = append(warnings, fmt.Sprintf("session %s has negative counters in history; its record was skipped", current.ID))
+				// Do not guess whether the next lower counter is a reset or a
+				// correction. Re-baseline on the next valid sighting instead.
+				lastSeen[current.ID] = historySighting{session: current, at: snapshots[i].RecordedAt}
+				continue
+			}
+			if existed && negativeHistoryUsage(prior.session.Usage) {
+				warnings = append(warnings, fmt.Sprintf("session %s has negative previous counters in history; its delta was skipped", current.ID))
+				// Keep the valid current sighting as the next baseline so one
+				// bad record does not suppress all future deltas.
+				lastSeen[current.ID] = historySighting{session: current, at: snapshots[i].RecordedAt}
+				continue
+			}
+
+			start := snapshots[i-1].RecordedAt
+			var delta Usage
+			reset := false
+			if existed {
+				delta, reset = historyUsageDelta(prior.session.Usage, current.Usage)
+				start = prior.at
+			} else {
+				// A genuinely new session has no earlier counters to subtract.
+				delta = current.Usage
+			}
+			lastSeen[current.ID] = historySighting{session: current, at: snapshots[i].RecordedAt}
+			if reappeared {
+				warnings = append(warnings, fmt.Sprintf("session %s was missing from a history snapshot; delta measured from its last seen counters at %s", current.ID, prior.at.Format(time.RFC3339)))
+			}
+			if reset {
+				warnings = append(warnings, fmt.Sprintf("session %s had decreasing counters in history; isolated decreases were clamped per field and full resets were treated as a new epoch", current.ID))
+			}
+			if delta == (Usage{}) {
+				continue
+			}
+			session := current
+			session.Usage = delta
+			session.CostUSD = 0
+			session.Context = nil
+			session.ContextBreakdown = nil
+			session.HistoryDay = ""
+			events = append(events, historyEvent{
+				session: session,
+				start:   start,
+				end:     snapshots[i].RecordedAt,
+				pair:    i - 1,
+				reset:   reset,
+			})
+		}
+	}
+	return events, warnings
+}
