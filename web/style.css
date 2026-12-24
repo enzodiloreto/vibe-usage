@@ -360,6 +360,13 @@ button:active:not(:disabled) {
   padding-inline-start: 1.25rem;
 }
 
+caption {
+  color: var(--muted);
+  font-weight: 600;
+  padding: 0.65rem 0.75rem;
+  text-align: start;
+}
+
 /* Data table. The wrapper contains any residual overflow; columns also
    collapse responsively (see the media queries at the bottom) and long text
    cells ellipsize, so the table fits typical screens without scrolling. */

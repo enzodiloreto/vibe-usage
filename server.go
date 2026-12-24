@@ -195,20 +195,27 @@ type breakdownRow struct {
 }
 
 type sessionData struct {
-	Title          string
-	Heading        string
-	Error          string
-	Cards          []card
-	Details        []detailRow
-	BreakdownRows  []breakdownRow
-	CostEnabled    bool
-	Theme          string
-	ThemeMeta      string
-	ThemeAttr      string
-	Path           string
-	BackURL        string
-	Children       []childRow
-	RefreshSeconds int // always 0 on detail pages; required by the shared head template
+	Title           string
+	Heading         string
+	Error           string
+	Cards           []card
+	Details         []detailRow
+	BreakdownRows   []breakdownRow
+	CostEnabled     bool
+	Theme           string
+	ThemeMeta       string
+	ThemeAttr       string
+	Path            string
+	BackURL         string
+	Children        []childRow
+	RefreshSeconds  int // always 0 on detail pages; required by the shared head template
+	Historical      bool
+	HistoryFallback bool
+	HistorySummary  string
+	HistoryScope    string
+	HistoryRows     []historyDetailRow
+	Notices         []string
+	Warnings        []string
 }
 
 // requestSpec is the parsed form of a dashboard or export request.
@@ -656,6 +663,7 @@ func (ws *webServer) handleExport(w http.ResponseWriter, r *http.Request) {
 
 func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	spec := ws.parseRequest(r)
 	theme := ws.theme(r)
 	data := sessionData{
 		Title:     "Session " + id + " · vibe-usage",
@@ -666,23 +674,83 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 		Path:      r.URL.RequestURI(),
 		BackURL:   backURL(r),
 	}
+	if spec.err != nil {
+		data.Error = spec.err.Error()
+		ws.render(w, http.StatusBadRequest, "session.html", data)
+		return
+	}
 
-	sessions, _, err := loadSessions(ws.opts.vibeHome)
+	historical := ws.opts.history && historyReportRequested(spec.options, spec.filters.Delta)
+	if !historical {
+		sessions, _, err := loadSessions(ws.opts.vibeHome)
+		if err != nil {
+			data.Error = err.Error()
+			ws.render(w, http.StatusInternalServerError, "session.html", data)
+			return
+		}
+		data, status := ws.liveSessionData(data, id, sessions, r)
+		ws.render(w, status, "session.html", data)
+		return
+	}
+
+	// Detail cards aggregate the selected session, while the table retains
+	// day/model/project buckets. Restore the original grouping for the scope
+	// label after using day grouping to build those rows.
+	originalGroupBy := spec.options.GroupBy
+	spec.options.Session = id
+	spec.options.GroupBy = "day"
+	spec.options.Top = 0
+	spec.options.Sort = ""
+	spec.options.Desc = false
+	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport()
 	if err != nil {
 		data.Error = err.Error()
 		ws.render(w, http.StatusInternalServerError, "session.html", data)
 		return
 	}
+	report, err := buildReportWithHistory(ws.opts.vibeHome, sessions, snapshots, ws.opts.history, spec.filters.Delta, historyInfo, loadWarnings, spec.options, time.Now())
+	if err != nil {
+		data.Error = err.Error()
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "no session matches") {
+			status = http.StatusNotFound
+		}
+		ws.render(w, status, "session.html", data)
+		return
+	}
+	report.Scope.GroupBy = originalGroupBy
+	if report.History != nil && report.History.RecordedDeltas {
+		var fallback Session
+		if matches := matchingSessions(sessions, id); len(matches) == 1 {
+			fallback = matches[0]
+		}
+		data = buildHistoricalSessionData(report, fallback, r, theme, ws.prices)
+		ws.render(w, http.StatusOK, "session.html", data)
+		return
+	}
+
+	// A baseline-only history cannot provide a historical detail view. Keep
+	// the live page, but make the fallback and its coverage notice explicit.
+	data, status := ws.liveSessionData(data, id, sessions, r)
+	if status != http.StatusOK {
+		ws.render(w, status, "session.html", data)
+		return
+	}
+	data = withHistoryFallback(data, report)
+	ws.render(w, http.StatusOK, "session.html", data)
+}
+
+// liveSessionData preserves the original session-detail behavior for ordinary
+// dashboard views and for an explicitly labeled baseline fallback.
+func (ws *webServer) liveSessionData(data sessionData, id string, sessions []Session, r *http.Request) (sessionData, int) {
 	matches := matchingSessions(sessions, id)
 	switch {
 	case len(matches) == 0:
 		data.Error = fmt.Sprintf("no session matches %q", id)
-		ws.render(w, http.StatusNotFound, "session.html", data)
-		return
+		return data, http.StatusNotFound
 	case len(matches) > 1:
 		data.Error = fmt.Sprintf("session prefix %q matches %d sessions; use a longer prefix", id, len(matches))
-		ws.render(w, http.StatusBadRequest, "session.html", data)
-		return
+		return data, http.StatusBadRequest
 	}
 
 	s := matches[0]
@@ -690,7 +758,7 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	if ws.opts.cost {
 		costUSD = costFor(s.Usage, ws.prices.priceFor(s.Model))
 	}
-	ws.render(w, http.StatusOK, "session.html", buildSessionData(s, sessions, ws.opts.cost, costUSD, ws.priceSource, ws.prices, r, theme))
+	return buildSessionData(s, sessions, ws.opts.cost, costUSD, ws.priceSource, ws.prices, r, data.Theme), http.StatusOK
 }
 
 func (ws *webServer) render(w http.ResponseWriter, status int, name string, data any) {

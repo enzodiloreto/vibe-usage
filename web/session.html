@@ -7,6 +7,8 @@
     <div>
       <h1>{{.Heading}}</h1>
       <p class="meta"><a class="backlink" href="{{.BackURL}}">&larr; Back to dashboard</a></p>
+      {{if .HistorySummary}}<p class="meta">History: {{.HistorySummary}}</p>{{end}}
+      {{if .HistoryScope}}<p class="meta">{{.HistoryScope}}</p>{{end}}
     </div>
     {{template "themeform" .}}
   </header>
@@ -14,6 +16,24 @@
     {{if .Error}}
     <section class="error" role="alert"><strong>Error:</strong> {{.Error}}</section>
     {{else}}
+      {{if .HistoryFallback}}
+      <section class="warnings" role="status" aria-label="Live history fallback">
+        <strong>Live fallback</strong>
+        <p>Recorded history has only a baseline, so this page shows live cumulative counters. Record another snapshot for a historical view.</p>
+      </section>
+      {{end}}
+      {{if .Notices}}
+      <section class="warnings" aria-label="Notes">
+        <strong>Notes</strong>
+        <ul>{{range .Notices}}<li>{{.}}</li>{{end}}</ul>
+      </section>
+      {{end}}
+      {{if .Warnings}}
+      <section class="warnings" aria-label="Warnings">
+        <strong>Warnings</strong>
+        <ul>{{range .Warnings}}<li>{{.}}</li>{{end}}</ul>
+      </section>
+      {{end}}
       {{if .Cards}}
       <section class="cards" aria-label="Usage">
         {{range .Cards}}
@@ -35,6 +55,47 @@
           </tbody>
         </table>
       </div>
+      {{if .Historical}}
+      <h2>Recorded usage by day</h2>
+      {{if .HistoryRows}}
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Recorded usage by day">
+        <table>
+          <caption>Recorded deltas for this session in the selected history scope</caption>
+          <thead>
+            <tr>
+              <th scope="col">Day</th>
+              <th scope="col">Interval end</th>
+              <th scope="col" class="col-model">Model</th>
+              <th scope="col" class="col-project">Project</th>
+              <th scope="col" class="num">Input</th>
+              <th scope="col" class="num">Output</th>
+              <th scope="col" class="num">Total</th>
+              <th scope="col" class="num col-context">Cached</th>
+              {{if .CostEnabled}}<th scope="col" class="num">Cost</th>{{end}}
+            </tr>
+          </thead>
+          <tbody>
+            {{range .HistoryRows}}
+            <tr>
+              <td>{{.Day}}</td>
+              <td>{{.End}}</td>
+              <td class="col-model">{{.Model}}</td>
+              <td class="col-project cell-project">{{.Project}}</td>
+              <td class="num">{{.Input}}</td>
+              <td class="num">{{.Output}}</td>
+              <td class="num">{{.Total}}</td>
+              <td class="num col-context">{{.Cached}}</td>
+              {{if $.CostEnabled}}<td class="num">{{.Cost}}</td>{{end}}
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}
+      <p class="empty">No recorded usage matches this session and history scope.</p>
+      {{end}}
+      <p class="meta">Subagent listings and context breakdowns remain available in the live view; history stores usage and metadata.</p>
+      {{end}}
       {{if .Children}}
       <h2>Subagent sessions ({{len .Children}})</h2>
       <div class="table-wrap">
@@ -85,7 +146,11 @@
         </table>
       </div>
       {{end}}
+      {{if .Historical}}
+      <p class="meta">Recorded deltas for the selected history scope; usage before the first snapshot is unavailable.</p>
+      {{else}}
       <p class="meta">Token counters are cumulative over the session's lifetime.</p>
+      {{end}}
     {{end}}
   </main>
   <footer>

@@ -137,3 +137,54 @@ func TestDashboardCustomSinceAndDelta(t *testing.T) {
 	}
 }
 
+func TestDashboardHistoricalSessionDetail(t *testing.T) {
+	home, historyPath, times := dashboardHistoryFixture(t,
+		Usage{InputTokens: 100, TotalTokens: 100},
+		Usage{InputTokens: 160, TotalTokens: 160},
+		Usage{InputTokens: 220, TotalTokens: 220},
+	)
+	srv := dashboardTestServer(t, cliOptions{vibeHome: home, history: true, historyPath: historyPath}, PriceTable{})
+
+	code, body := get(t, srv.URL+"/session/root-a?delta=1")
+	if code != http.StatusOK {
+		t.Fatalf("historical detail status=%d body=%s", code, body)
+	}
+	for _, want := range []string{"Recorded total tokens", "Recorded usage by day", "Recorded history", "Interval end", ">60<"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("historical detail missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "Token counters are cumulative over the session's lifetime.") {
+		t.Error("historical detail should not present lifetime counters as its footer")
+	}
+	if strings.Contains(body, "<script") {
+		t.Error("historical detail must not contain JavaScript")
+	}
+
+	// Unique prefixes retain the existing detail-page behavior.
+	code, body = get(t, srv.URL+"/session/root?delta=1")
+	if code != http.StatusOK || !strings.Contains(body, "Recorded usage by day") || !strings.Contains(body, ">60<") {
+		t.Errorf("prefix historical detail status=%d body=%s", code, body)
+	}
+
+	// The same session without a historical view keeps the original live page.
+	code, body = get(t, srv.URL+"/session/root-a")
+	if code != http.StatusOK || !strings.Contains(body, "Token counters are cumulative over the session's lifetime.") || strings.Contains(body, "Recorded usage by day") {
+		t.Errorf("plain detail changed behavior: status=%d body=%s", code, body)
+	}
+
+	// A custom period also opens the historical detail view.
+	code, body = get(t, srv.URL+"/session/root-a?since="+url.QueryEscape(times[1].Format(time.RFC3339Nano)))
+	if code != http.StatusOK || !strings.Contains(body, "Recorded usage by day") {
+		t.Errorf("custom-period detail status=%d body=%s", code, body)
+	}
+
+	// Baseline-only history remains an explicitly labeled live fallback.
+	baselineHome, baselinePath, _ := dashboardHistoryFixture(t, Usage{InputTokens: 100, TotalTokens: 100})
+	baselineSrv := dashboardTestServer(t, cliOptions{vibeHome: baselineHome, history: true, historyPath: baselinePath}, PriceTable{})
+	code, body = get(t, baselineSrv.URL+"/session/root-a?delta=1")
+	if code != http.StatusOK || !strings.Contains(body, "Live fallback") || !strings.Contains(body, "Token counters are cumulative over the session's lifetime.") {
+		t.Errorf("baseline fallback status=%d body=%s", code, body)
+	}
+}
+
