@@ -30,6 +30,26 @@ func TestHistoryDeltasFollowAppendOrder(t *testing.T) {
 	}
 }
 
+func TestHistoryRejectsFutureMigrationBaseline(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	historyPath := filepath.Join(dir, "history.jsonl")
+	now := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	if err := saveDeltaState(statePath, []Session{historyTestSession("a", Usage{TotalTokens: 100})}, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	result, err := recordHistorySnapshot(historyPath, statePath, []Session{historyTestSession("a", Usage{TotalTokens: 150})}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.snapshots) != 1 || result.info.MigratedFromDelta {
+		t.Fatalf("future baseline should not be imported: %+v", result)
+	}
+	if !strings.Contains(strings.Join(result.warnings, "\n"), "after the current snapshot") {
+		t.Errorf("future baseline warning missing: %v", result.warnings)
+	}
+}
+
 func TestHistorySkipsNegativeCounters(t *testing.T) {
 	t0 := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
 	snapshots := []historySnapshot{

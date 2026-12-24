@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -357,6 +358,41 @@ func cloneHistorySessions(sessions []Session) []Session {
 	return cloned
 }
 
+func historySnapshotFromDelta(state *deltaState, current []Session) historySnapshot {
+	byID := make(map[string]Session, len(current))
+	for _, session := range current {
+		byID[session.ID] = session
+	}
+	ids := make([]string, 0, len(state.Sessions))
+	for id := range state.Sessions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	sessions := make([]Session, 0, len(ids))
+	for _, id := range ids {
+		saved := state.Sessions[id]
+		session := byID[id]
+		session.ID = id
+		if saved.Model != "" {
+			session.Model = saved.Model
+			session.ModelInherited = false
+		}
+		session.Usage = saved.Usage
+		session.CostUSD = 0
+		session.Context = nil
+		session.ContextBreakdown = nil
+		session.HistoryDay = ""
+		session.Source = "delta-state"
+		sessions = append(sessions, session)
+	}
+	return historySnapshot{
+		Version:           historyVersion,
+		RecordedAt:        state.SavedAt.UTC(),
+		MigratedFromDelta: true,
+		Sessions:          sessions,
+	}
+}
+
 func makeHistoryInfo(path string, snapshots []historySnapshot) HistoryInfo {
 	info := HistoryInfo{
 		Path:         path,
@@ -380,7 +416,8 @@ func makeHistoryInfo(path string, snapshots []historySnapshot) HistoryInfo {
 }
 
 // recordHistorySnapshot appends the current cumulative counters and returns
-// the complete usable timeline.
+// the complete usable timeline. When the history is empty, an existing legacy
+// delta state is imported as the first baseline before the current snapshot.
 func recordHistorySnapshot(path, legacyPath string, sessions []Session, now time.Time) (historyRecordResult, error) {
 	var result historyRecordResult
 	if path == "" {
@@ -415,6 +452,26 @@ func recordHistorySnapshot(path, legacyPath string, sessions []Session, now time
 	if repairWarning != "" {
 		warnings = append(warnings, repairWarning)
 	}
+	if len(snapshots) == 0 && legacyPath != "" {
+		state, loadErr := loadDeltaState(legacyPath)
+		if loadErr != nil {
+			warnings = append(warnings, fmt.Sprintf("could not migrate delta state %s: %v", legacyPath, loadErr))
+		} else if state != nil {
+			if state.SavedAt.IsZero() {
+				warnings = append(warnings, fmt.Sprintf("could not migrate delta state %s: missing saved_at timestamp", legacyPath))
+			} else if state.SavedAt.After(now) {
+				warnings = append(warnings, fmt.Sprintf("could not migrate delta state %s: baseline %s is after the current snapshot %s", legacyPath, state.SavedAt.Format(time.RFC3339), now.Format(time.RFC3339)))
+			} else {
+				baseline := historySnapshotFromDelta(state, sessions)
+				if err := appendHistorySnapshot(absolutePath, baseline); err != nil {
+					return result, err
+				}
+				snapshots = append(snapshots, baseline)
+				result.notices = append(result.notices, fmt.Sprintf("migrated delta state %s as the history baseline at %s", legacyPath, state.SavedAt.Format(time.RFC3339)))
+			}
+		}
+	}
+
 	if len(snapshots) > 0 && now.Before(snapshots[len(snapshots)-1].RecordedAt) {
 		warnings = append(warnings, fmt.Sprintf("skip stale history snapshot at %s: latest appended snapshot is %s", now.Format(time.RFC3339), snapshots[len(snapshots)-1].RecordedAt.Format(time.RFC3339)))
 		result.snapshots = snapshots

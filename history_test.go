@@ -91,6 +91,34 @@ func TestHistoryEventsHandleNewSessionsAndResets(t *testing.T) {
 	}
 }
 
+func TestHistoryMigrationFromDeltaState(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "state.json")
+	historyPath := filepath.Join(dir, "history.jsonl")
+	baseline := time.Date(2026, 12, 22, 23, 0, 0, 0, time.UTC)
+	current := []Session{historyTestSession("a", Usage{InputTokens: 160, OutputTokens: 16, TotalTokens: 176})}
+	if err := saveDeltaState(statePath, []Session{historyTestSession("a", Usage{InputTokens: 100, OutputTokens: 10, TotalTokens: 110})}, baseline); err != nil {
+		t.Fatal(err)
+	}
+	result, err := recordHistorySnapshot(historyPath, statePath, current, baseline.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.snapshots) != 2 || !result.info.MigratedFromDelta {
+		t.Fatalf("migration result = %+v", result)
+	}
+	if len(result.notices) != 1 || len(result.warnings) != 0 {
+		t.Fatalf("migration should be informational: notices=%v warnings=%v", result.notices, result.warnings)
+	}
+	if !result.snapshots[0].MigratedFromDelta || result.snapshots[0].Sessions[0].Usage.TotalTokens != 110 {
+		t.Fatalf("unexpected migrated baseline: %+v", result.snapshots[0])
+	}
+	events, _ := makeHistoryEvents(result.snapshots)
+	if len(events) != 1 || events[0].session.Usage.TotalTokens != 66 {
+		t.Fatalf("migration delta = %+v, want 66", events)
+	}
+}
+
 func TestHistoryConcurrentWriters(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.jsonl")
 	const writers = 8
