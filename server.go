@@ -143,6 +143,8 @@ type indexData struct {
 	HistoryEnabled  bool
 	HistoryRecorded bool
 	TrendNote       string
+	Budget          *budgetBanner
+	Recorder        *recorderBanner
 }
 
 // SortURL builds a dashboard URL that sorts by field, toggling the direction
@@ -606,6 +608,8 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	data := buildIndexData(report, spec, now)
 	data.HistoryEnabled = ws.opts.history
+	data.Budget = makeBudgetBanner(report, ws.opts)
+	data.Recorder = makeRecorderBanner(ws.opts, historyInfo)
 	trend := ws.buildTrend(report, spec, sessions, snapshots, historyInfo, now)
 	data.Trend = trend.columns
 	data.Warnings = appendUniqueWarnings(data.Warnings, trend.warnings)

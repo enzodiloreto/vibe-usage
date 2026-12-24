@@ -188,3 +188,38 @@ func TestDashboardHistoricalSessionDetail(t *testing.T) {
 	}
 }
 
+func TestDashboardBudgetAndRecorderBanners(t *testing.T) {
+	home, historyPath, _ := dashboardHistoryFixture(t,
+		Usage{InputTokens: 1_000_000, TotalTokens: 1_000_000},
+		Usage{InputTokens: 1_100_000, TotalTokens: 1_100_000},
+	)
+	prices := dashboardTestPrices()
+	withinSrv := dashboardTestServer(t, cliOptions{vibeHome: home, history: true, historyPath: historyPath, cost: true, budget: 0.5}, prices)
+	code, body := get(t, withinSrv.URL+"/")
+	if code != http.StatusOK {
+		t.Fatalf("within-budget status=%d body=%s", code, body)
+	}
+	for _, want := range []string{"Within budget", "recorded delta view", "$0.10 of the $0.50 budget; $0.40 remaining", "Recorder: external", "2 snapshots", "last snapshot", "read-only"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("within-budget dashboard missing %q:\n%s", want, body)
+		}
+	}
+
+	overSrv := dashboardTestServer(t, cliOptions{vibeHome: home, history: true, historyPath: historyPath, cost: true, budget: 0.05}, prices)
+	code, body = get(t, overSrv.URL+"/")
+	if code != http.StatusOK || !strings.Contains(body, "Over budget") || !strings.Contains(body, "exceeds the $0.05 budget by $0.05") || !strings.Contains(body, `role="alert"`) {
+		t.Errorf("over-budget dashboard status=%d body=%s", code, body)
+	}
+
+	disabledSrv := dashboardTestServer(t, cliOptions{vibeHome: home}, PriceTable{})
+	_, body = get(t, disabledSrv.URL+"/")
+	if !strings.Contains(body, "History disabled") || strings.Contains(body, `name="delta"`) {
+		t.Errorf("disabled history banner/control is wrong:\n%s", body)
+	}
+
+	emptySrv := dashboardTestServer(t, cliOptions{vibeHome: home, history: true, historyPath: filepath.Join(t.TempDir(), "empty.jsonl")}, PriceTable{})
+	_, body = get(t, emptySrv.URL+"/")
+	if !strings.Contains(body, "no snapshots") || !strings.Contains(body, "--history --watch") {
+		t.Errorf("empty recorder status missing:\n%s", body)
+	}
+}

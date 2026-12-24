@@ -7,6 +7,94 @@ import (
 	"strings"
 )
 
+// budgetBanner is a server-rendered status message for the configured CLI
+// budget. HTTP has no equivalent of the CLI's budget exit code, so the dashboard
+// reports the state instead of terminating the server.
+type budgetBanner struct {
+	Class   string
+	Role    string
+	Title   string
+	Message string
+}
+
+func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
+	if opts.budget <= 0 {
+		return nil
+	}
+	basis := "live cumulative"
+	if report.History != nil && report.History.RecordedDeltas {
+		basis = "recorded delta"
+	}
+	if !report.CostEnabled {
+		return &budgetBanner{
+			Class:   "budget-unknown",
+			Role:    "status",
+			Title:   "Budget status unavailable",
+			Message: "Budget requires --cost; no cost estimate is enabled for this view.",
+		}
+	}
+	cost := report.Summary.CostUSD
+	if cost > opts.budget {
+		return &budgetBanner{
+			Class:   "budget-over",
+			Role:    "alert",
+			Title:   "Over budget",
+			Message: fmt.Sprintf("%s view: estimated cost $%.2f exceeds the $%.2f budget by $%.2f.", basis, cost, opts.budget, cost-opts.budget),
+		}
+	}
+	return &budgetBanner{
+		Class:   "budget-ok",
+		Role:    "status",
+		Title:   "Within budget",
+		Message: fmt.Sprintf("%s view: estimated cost $%.2f of the $%.2f budget; $%.2f remaining.", basis, cost, opts.budget, opts.budget-cost),
+	}
+}
+
+// recorderBanner describes the history input without claiming to know whether
+// an external recorder process is alive.
+type recorderBanner struct {
+	Class  string
+	Title  string
+	Detail string
+}
+
+func makeRecorderBanner(opts cliOptions, info HistoryInfo) *recorderBanner {
+	if !opts.history {
+		return &recorderBanner{
+			Class:  "recorder-off",
+			Title:  "History disabled",
+			Detail: "Showing live cumulative data. Start the dashboard with --history to read recorded snapshots.",
+		}
+	}
+	path := info.Path
+	if path == "" {
+		path = opts.historyPath
+	}
+	if info.Snapshots == 0 {
+		return &recorderBanner{
+			Class:  "recorder-waiting",
+			Title:  "Recorder: external · no snapshots",
+			Detail: fmt.Sprintf("Run vibe-usage --history or --history --watch to create the first baseline. Dashboard requests never write history. File: %s", path),
+		}
+	}
+	last := "unknown"
+	if info.LatestAt != nil {
+		last = historyTime(info.LatestAt)
+	}
+	if info.Snapshots == 1 {
+		return &recorderBanner{
+			Class:  "recorder-waiting",
+			Title:  "Recorder: external · baseline only",
+			Detail: fmt.Sprintf("1 snapshot; last snapshot %s. Record another snapshot for delta views. Dashboard requests never write history. File: %s", last, path),
+		}
+	}
+	return &recorderBanner{
+		Class:  "recorder-ready",
+		Title:  "Recorder: external · history available",
+		Detail: fmt.Sprintf("%d snapshots; last snapshot %s. Recording is managed by CLI/watch/cron; this dashboard is read-only. File: %s", info.Snapshots, last, path),
+	}
+}
+
 // historyDetailRow is one recorded day/model/project bucket on a historical
 // session detail page.
 type historyDetailRow struct {

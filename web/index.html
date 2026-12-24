@@ -63,7 +63,12 @@
       <a href="/" class="reset">Reset</a>
     </form>
     {{if not .Error}}
-
+      {{if .Recorder}}
+      <section class="recorder {{.Recorder.Class}}" role="status" aria-label="Recorder status">
+        <strong>{{.Recorder.Title}}</strong>
+        <p>{{.Recorder.Detail}}</p>
+      </section>
+      {{end}}
       {{if .Cards}}
       <section class="cards" aria-label="Summary">
         {{range .Cards}}
@@ -76,7 +81,12 @@
       </section>
       {{end}}
       {{if .CardsNote}}<p class="meta">{{.CardsNote}}</p>{{end}}
-
+      {{if .Budget}}
+      <section class="budget {{.Budget.Class}}" role="{{.Budget.Role}}" aria-label="Budget status">
+        <strong>{{.Budget.Title}}</strong>
+        <p>{{.Budget.Message}}</p>
+      </section>
+      {{end}}
       {{if .Notices}}
       <section class="warnings" aria-label="Notes">
         <strong>Notes</strong>

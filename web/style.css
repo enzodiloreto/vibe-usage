@@ -360,6 +360,44 @@ button:active:not(:disabled) {
   padding-inline-start: 1.25rem;
 }
 
+.recorder,
+.budget {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.75rem 1rem;
+  margin-block-end: 1rem;
+}
+
+.recorder strong,
+.budget strong {
+  display: block;
+  margin-block-end: 0.2rem;
+}
+
+.recorder p,
+.budget p {
+  color: var(--muted);
+  margin: 0;
+}
+
+.recorder-ready,
+.budget-ok {
+  border-color: var(--accent);
+}
+
+.recorder-waiting,
+.recorder-off,
+.budget-unknown {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+}
+
+.budget-over {
+  background: var(--error-bg);
+  border-color: var(--error-border);
+}
+
 caption {
   color: var(--muted);
   font-weight: 600;
