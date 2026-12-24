@@ -719,8 +719,8 @@ func printSessions(w io.Writer, report Report) error {
 	if err := table.Flush(); err != nil {
 		return err
 	}
-	if report.Scope.Top > 0 && report.Summary.Sessions > len(report.Sessions) {
-		fmt.Fprintf(w, "\nShowing top %d of %d sessions by total tokens.\n", len(report.Sessions), report.Summary.Sessions)
+	if report.Scope.Top > 0 && report.Summary.Sessions > report.Scope.Top {
+		fmt.Fprintf(w, "\nShowing top %d of %d sessions by total tokens.\n", report.Scope.Top, report.Summary.Sessions)
 	}
 	return nil
 }
