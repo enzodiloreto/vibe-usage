@@ -31,13 +31,17 @@ vibe-usage --cost           # estimate cost in USD (see below)
 vibe-usage --refresh-prices # force a price update (normally automatic)
 vibe-usage --delta          # only what accumulated since the previous run
 vibe-usage --cost --delta --budget 5    # exit 3 when over budget
+vibe-usage --history        # record a snapshot; keep the live cumulative report
+vibe-usage --history --today # recorded usage since local midnight
+vibe-usage --history --week --by-day    # recorded daily usage for the last 7 days
+vibe-usage --history --delta --cost --budget 5 # budget the latest recorded interval
 vibe-usage --csv            # spreadsheet-friendly output
 vibe-usage --breakdown      # context composition after the report
 vibe-usage --session abc123 # one session by ID or unique prefix
 vibe-usage --roots-only     # exclude subagent sessions
 vibe-usage --json           # machine-readable output
 vibe-usage --watch          # refresh every 5s; clears the screen on a TTY
-vibe-usage --strict         # exit non-zero on any session-file warning
+vibe-usage --strict         # exit non-zero on any data warning (not notices)
 vibe-usage --completions bash   # shell completion script
 vibe-usage --serve          # web dashboard on http://127.0.0.1:8080
 vibe-usage --compact        # one-line summary for shell prompts
@@ -64,13 +68,15 @@ Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
 | `--today`, `--week` | Time-filter shortcuts (mutually exclusive with `--since` and each other) |
 | `--delta` | Report only usage accumulated since the previous run (uses a state file) |
 | `--state FILE` | Delta state file (default `<user cache dir>/vibe-usage/state.json`) |
+| `--history` | Record append-only JSONL snapshots and use recorded deltas for period, grouping, delta, and budget reports |
+| `--history-file FILE` | History file (default `<user cache dir>/vibe-usage/history.jsonl`); implies `--history` |
 | `--cost` | Estimate cost in USD using automatically cached Mistral prices |
 | `--prices FILE` | Explicit price table file; disables automatic downloads |
 | `--refresh-prices` | Force an immediate Mistral price update (normally automatic when the cache is missing or over 24 hours old) |
 | `--budget USD` | Exit with code 3 when the estimated cost exceeds USD (requires `--cost`) |
 | `--include-archived` | Include archived sessions (excluded by default, with a warning) |
 | `--breakdown` | Print the context breakdown (system/tools/skills/conversation) after the report |
-| `--strict` | Exit non-zero if any session file produces warnings |
+| `--strict` | Exit non-zero on data warnings; informational history notices do not fail |
 | `--completions SHELL` | Print a completion script for `bash`, `zsh`, or `fish` and exit |
 | `--serve` | Serve the web dashboard over HTTP instead of printing a report |
 | `--addr ADDR` | Listen address for `--serve` (default `127.0.0.1:8080`) |
@@ -116,6 +122,73 @@ Notes:
 - `--delta` composes with the other filters (`--project`, `--today`,
   `--by-model`, `--cost`, ...), so a delta report can be grouped and priced.
 
+## Recorded history
+
+`--history` enables an append-only, versioned JSONL history. It is opt-in so
+existing reports and legacy `--delta` state files keep their current behavior.
+The default file is `<user cache dir>/vibe-usage/history.jsonl`; use
+`--history-file FILE` to choose another path (this also enables `--history`).
+The file is written with owner-only permissions and writers are serialized with
+a lock file, including writers in other processes. Crash recovery may truncate
+only an incomplete, unterminated tail; complete JSONL records are never
+rewritten. A snapshot whose timestamp predates the latest appended record is
+skipped with a warning so a delayed writer cannot create a false counter reset.
+
+```sh
+vibe-usage --history                         # record a baseline; show live totals
+vibe-usage --history --watch --interval 60s # record every watch tick
+vibe-usage --history --today                 # recorded usage since local midnight
+vibe-usage --history --week --by-day         # recorded daily groups
+vibe-usage --history --delta                 # latest recorded interval
+vibe-usage --history --serve                 # read recorded history in the dashboard
+```
+
+Each CLI report and watch tick records a timestamped snapshot of every
+session's cumulative counters. Dashboard index and export requests are
+read-only: run a CLI report, `--history --watch`, or a scheduled recorder to
+write snapshots, then start `--history --serve` to read them. This prevents
+web polls from stealing CLI delta intervals or growing the file on every
+request. Snapshots retain session metadata needed for filtering and pricing,
+including sessions that later disappear from Vibe's current log directory.
+
+The first snapshot is a **baseline**, not a claim about earlier usage. Until a
+second snapshot exists, period, grouped, delta, and budget reports fall back to
+the legacy current-counter display and emit an informational notice. Once intervals are available:
+
+- `--since`, `--today`, and `--week` sum recorded deltas whose interval ends
+  within the requested period; `--by-day` uses the interval end's local day.
+  An interval crossing midnight is therefore assigned to its ending snapshot,
+  not split between days. Use a shorter watch interval for finer granularity.
+- `--by-model`, `--by-project`, and `--by-day` aggregate recorded deltas when
+  history is enabled. Plain `--history` without a period, grouping, `--delta`,
+  or `--budget` remains a live cumulative report.
+- Historical reports do not synthesize current context windows or context
+  breakdowns; those remain available only in live session-detail views.
+- `--history --delta` reports only the latest recorded interval (normally the
+  latest adjacent-snapshot pair).
+  Costs and `--budget` use the same recorded usage as the report, so a period
+  or delta budget is not calculated from lifetime counters. Prices are the
+  table loaded for the current report; history does not retain a separate
+  historical price series.
+- A session first observed after the baseline contributes its current counters
+  as a new session. If a session is temporarily missing from a snapshot, its
+  next delta is measured from its last valid sighting rather than counting its
+  lifetime again. A full primary-counter reset starts a new epoch; an isolated
+  decrease clamps only the affected field. Decreases and corrupt records emit
+  warnings, and negative deltas are never emitted.
+- If an existing legacy `--state` file is present when the history is empty,
+  it is imported as the first baseline before the current snapshot. Usage
+  before that baseline cannot be reconstructed and is marked as unavailable in
+  human output, JSON (`history` and `notices`), and the web UI. A baseline
+  dated after the current snapshot is rejected with a warning. History mode
+  does not rewrite the legacy state file after migration; use separate state
+  paths if you intentionally mix legacy and history modes.
+
+History is stored separately from Vibe's internal session files. Deleting the
+history file starts a new baseline (or reimports an existing legacy state);
+it does not restore earlier usage. The legacy `--delta` mode continues to use
+`--state` exactly as before unless `--history` is also enabled.
+
 ## Web UI
 
 `vibe-usage --serve` starts a local web dashboard (default
@@ -133,16 +206,29 @@ stylesheet are embedded in the binary via `go:embed`. It offers:
 - summary cards (sessions, tokens, cache hit rate, context, and cost with `--cost` using automatically cached Mistral prices)
 - model labels that distinguish directly recorded models from parent-inherited subagent models
 - a filter form (GET, no JS): session ID prefix, title substring, project,
-  period, grouping, rows per page, roots-only, archived
+  period, custom `since` (duration, local date, or RFC3339), grouping, rows per
+  page, roots-only, archived, and latest recorded delta (`delta=1`, requires
+  `--history`)
 - **sortable columns**: click a header to sort, click again to reverse; the
   active column shows an arrow and filters are preserved
-- **click any session row** for a detail page: usage cards, full metadata
-  (IDs, model, project, timestamps, source file), a subagent session list
-  with links, and the context breakdown; parent/root links and the back link
-  preserve your filters
+- **click any session row** for a detail page: live views retain usage cards,
+  full metadata, subagent links, and context breakdown; historical views show
+  recorded cards and per-day/model/project buckets instead. Parent/root links
+  and the back link preserve your filters
 - **pagination** when a per-page row count is set, with prev/next links
-- a **daily trend chart** (CSS only) above the table, respecting all filters
-- **export links** (CSV / JSON) downloading the full filtered report
+- a **daily trend chart** (CSS only) above the table, respecting all filters;
+  with `--history` it uses recorded deltas and labels the ending-snapshot
+  convention, otherwise it uses the legacy last-active-day grouping
+- **export links** (CSV / JSON) downloading the full filtered report, using
+  recorded deltas for historical filters when history is enabled
+- separate **notes** for expected history-coverage limits and **warnings** for
+  data problems; notes do not trigger `--strict`
+- a **recorder status banner** showing history enabled/disabled, snapshot count,
+  last snapshot, file path, and the external CLI/watch/cron recorder requirement;
+  it does not claim to detect a running process
+- a **budget status banner** when started with `--budget`: estimated cost,
+  remaining/overage, and whether the current view uses live counters or recorded
+  deltas. HTTP displays the status rather than exiting with the CLI's code 3
 - a **theme switch** (System / Light / Dark) in the header, persisted in a
   cookie via a small POST form — no JavaScript; System follows the OS setting
 - CSS bar charts in the Total column (decorative; the numbers are also text)
@@ -154,6 +240,21 @@ stylesheet are embedded in the binary via `go:embed`. It offers:
   `data-theme` on `<html>`
 - optional auto-refresh through the Refresh select (a `<meta refresh>` tag,
   still no JS)
+
+Custom periods and latest-delta views are ordinary bookmarkable URLs, and the
+same parameters are preserved by exports and detail links:
+
+```text
+/?period=custom&since=72h
+/?period=custom&since=2026-12-01T00:00:00Z
+/?delta=1
+/session/abc123?delta=1
+```
+
+`since` alone implies `period=custom`. Combining it with `today` or `week`,
+using `period=custom` without a value, or requesting `delta=1` without
+`--history` returns an HTTP 400 explanation. A baseline-only history retains
+the clearly labeled live fallback.
 
 Dark theme, with the same automatic prices and inherited-model labels:
 
@@ -167,8 +268,12 @@ It binds to localhost by default. To expose it beyond localhost, set
 `--auth-token TOKEN` to require HTTP basic auth (username `vibe`, password
 TOKEN, compared in constant time); without it there is **no authentication**,
 so do not expose an unprotected instance to untrusted networks. In serve mode
-only `--vibe-home`, `--cost`, `--prices`, `--refresh-prices`, `--addr`, and
-`--auth-token` apply; the report-output flags are ignored.
+`--vibe-home`, `--cost`, `--prices`, `--refresh-prices`, `--addr`,
+`--auth-token`, `--budget`, `--history`, and `--history-file` apply; the
+report-output flags are ignored. The server reads history but does not write
+it, migrate the legacy state file, or manage a recorder process. The recorder
+banner reports the last snapshot found in the file, not liveness of an
+external process.
 
 ## Compact output
 
@@ -208,10 +313,16 @@ The tool surfaces data problems instead of silently summing them:
 - impossible counters (negative counts, cached input exceeding input, total
   differing from input + output) warn per session;
 - an unknown `listing-summary.json` `summary_version` warns that fields may
-  be misread.
+  be misread;
+- malformed or unsupported history records, counter resets, and reappearing
+  sessions produce history warnings instead of silent negative or duplicated
+  deltas.
 
 Warnings go to stderr, the JSON `warnings` field, and the web UI warnings
-panel; `--strict` turns them into a hard failure.
+panel; `--strict` turns them into a hard failure. Expected history-coverage
+messages (such as a first baseline or unavailable earlier usage) are
+informational `notices`: they appear as notes on stderr, in JSON, and in the
+web UI without triggering `--strict`.
 
 ## Cost estimation
 
@@ -259,8 +370,13 @@ you want fully offline, custom pricing.
 `--budget USD` (requires `--cost`) exits with code **3** when the report's
 estimated cost exceeds the budget. The report is still printed first, so the
 output is never lost. The budget applies to whatever the report covers —
-combine with `--delta` or `--today` for period budgets. In `--watch` mode the
-watch stops when the budget is tripped.
+combine with `--delta` or `--today` for period budgets, or with `--history` to
+use recorded deltas for those scopes. With `--history`, `--budget` selects the
+recorded timeline even without another period or grouping flag. Plain
+`--history` without a budget remains a live cumulative report. In `--watch`
+mode the watch stops when the budget is tripped. Snapshots are recorded before
+the budget check, so an over-budget interval remains in history and is not
+silently reported again as a new delta on the next run.
 
 ## CSV output
 
@@ -269,6 +385,10 @@ column layout: `session_id, parent_id, root_id, title, status, model, project,
 created_at, last_active, input_tokens, output_tokens, total_tokens,
 cached_input_tokens, context_tokens, cost_usd, archived, source,
 model_inherited`. The `cost_usd` column is empty unless `--cost` is enabled.
+Historical JSON reports include a `history` object with snapshot coverage,
+`recorded_deltas`, and migration status; historical session rows can include `history_day` to
+distinguish rows for the same session on different recorded days. Grouped CSV
+exports use the recorded day as `group_key`.
 
 ## Context columns and breakdown
 
@@ -296,11 +416,17 @@ default, with a warning naming the count. `--include-archived` includes them.
 ## Time filters caveat
 
 Token counters in Vibe's session files are **cumulative per session**, not
-per day. `--since`, `--today`, and `--week` select sessions *active* since the
-cutoff, but the totals are those sessions' lifetime totals, not usage within
-the window. Sessions with no discoverable timestamp are excluded from a
-time-filtered report (with a warning). For true per-period usage, use
-`--delta` (see above).
+per day. Without `--history`, `--since`, `--today`, and `--week` select
+sessions *active* since the cutoff, but the totals are those sessions'
+lifetime totals, not usage within the window. Sessions with no discoverable
+timestamp are excluded from a time-filtered report (with a warning). Legacy
+`--delta` provides only the interval since its previous state file.
+
+With `--history` and at least two snapshots, these flags instead use recorded
+deltas between consecutive session sightings. The interval's ending timestamp determines period
+membership and the local day used by `--by-day` and the dashboard trend;
+intervals are not split at midnight. The first baseline and any earlier usage
+are explicitly marked as unavailable rather than reconstructed.
 
 ## Data source and schema coupling
 
