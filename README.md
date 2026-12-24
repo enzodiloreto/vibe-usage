@@ -2,9 +2,11 @@
 
 `vibe-usage` reads the token counters from Vibe's local session summaries and
 reports usage per session — or aggregated by model, project, or day — with
-optional cost estimation, delta tracking, and budget alerts.
+optional cost estimation, delta tracking, recorded history, and budget alerts.
 
-![vibe-usage web dashboard with automatic Mistral pricing and inherited subagent models, light theme](docs/dashboard-light.png)
+![vibe-usage recorded-history dashboard with custom since, recorder status, and budget status, light theme](docs/dashboard-light.png)
+
+_The screenshots use a synthetic demo workspace with four recorded snapshots._
 
 ## Install
 
@@ -251,18 +253,23 @@ same parameters are preserved by exports and detail links:
 /session/abc123?delta=1
 ```
 
+The latest-delta view shows only the most recent recorded interval:
+
+![vibe-usage latest recorded delta dashboard with recorder and budget status](docs/dashboard-delta.png)
+
 `since` alone implies `period=custom`. Combining it with `today` or `week`,
 using `period=custom` without a value, or requesting `delta=1` without
 `--history` returns an HTTP 400 explanation. A baseline-only history retains
 the clearly labeled live fallback.
 
-Dark theme, with the same automatic prices and inherited-model labels:
+Dark theme, with the same custom-period history controls and status banners:
 
-![vibe-usage web dashboard with automatic Mistral pricing and inherited subagent models, dark theme](docs/dashboard-dark.png)
+![vibe-usage recorded-history dashboard with custom since, recorder status, and budget status, dark theme](docs/dashboard-dark.png)
 
-Subagent session detail page, showing its inherited model and automatically priced usage:
+Historical subagent session detail, showing its inherited model, recorded
+usage cards, and per-day interval rows:
 
-![vibe-usage subagent session detail with inherited model](docs/session-detail.png)
+![vibe-usage historical subagent session detail with inherited model and recorded daily usage](docs/session-detail.png)
 
 It binds to localhost by default. To expose it beyond localhost, set
 `--auth-token TOKEN` to require HTTP basic auth (username `vibe`, password
