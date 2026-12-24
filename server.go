@@ -104,6 +104,8 @@ type filterValues struct {
 	Project  string
 	Title    string
 	Period   string
+	Since    string
+	Delta    bool
 	Group    string
 	Top      string
 	Refresh  string
@@ -112,29 +114,35 @@ type filterValues struct {
 }
 
 type indexData struct {
-	Title          string
-	GeneratedAt    string
-	VibeHome       string
-	Scope          string
-	Error          string
-	Cards          []card
-	Filters        filterValues
-	RefreshSeconds int
-	Warnings       []string
-	Grouping       bool
-	GroupLabel     string
-	Sessions       []sessionRow
-	Groups         []groupRow
-	CostEnabled    bool
-	Theme          string
-	ThemeMeta      string
-	ThemeAttr      string
-	Path           string
-	Query          url.Values
-	Sort           string
-	Dir            string
-	Pager          *pagerInfo
-	Trend          []trendCol
+	Title           string
+	GeneratedAt     string
+	VibeHome        string
+	Scope           string
+	Error           string
+	Cards           []card
+	Filters         filterValues
+	RefreshSeconds  int
+	Warnings        []string
+	Notices         []string
+	CardsNote       string
+	Grouping        bool
+	GroupLabel      string
+	Sessions        []sessionRow
+	Groups          []groupRow
+	CostEnabled     bool
+	Theme           string
+	ThemeMeta       string
+	ThemeAttr       string
+	Path            string
+	Query           url.Values
+	Sort            string
+	Dir             string
+	Pager           *pagerInfo
+	Trend           []trendCol
+	HistorySummary  string
+	HistoryEnabled  bool
+	HistoryRecorded bool
+	TrendNote       string
 }
 
 // SortURL builds a dashboard URL that sorts by field, toggling the direction
@@ -207,6 +215,7 @@ type sessionData struct {
 type requestSpec struct {
 	filters  filterValues
 	options  ReportOptions
+	err      error
 	refresh  int
 	rawQuery string
 	query    url.Values
@@ -255,8 +264,9 @@ func basicAuth(next http.Handler, token string) http.Handler {
 	})
 }
 
-// runServer serves the web UI until interrupted. Only --vibe-home, --cost,
-// --prices, and --addr apply; the report-output flags are ignored.
+// runServer serves the web UI until interrupted. Report-output flags are
+// ignored; history flags select historical views, while CLI/watch processes
+// remain responsible for recording snapshots.
 func runServer(opts cliOptions, stderr io.Writer) error {
 	var prices PriceTable
 	priceSource := ""
@@ -394,22 +404,27 @@ func cloneValues(v url.Values) url.Values {
 }
 
 // parseRequest converts query parameters into filters and report options.
-// Invalid values fall back to defaults rather than erroring.
+// Invalid existing filters fall back to defaults; invalid custom periods and
+// unsupported delta requests return an error for the handler to render.
 func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 	q := r.URL.Query()
+	spec := requestSpec{rawQuery: r.URL.RawQuery, query: q}
 	filters := filterValues{
 		Session:  q.Get("session"),
 		Project:  q.Get("project"),
 		Title:    q.Get("q"),
 		Period:   q.Get("period"),
+		Since:    q.Get("since"),
+		Delta:    q.Get("delta") == "1",
 		Group:    q.Get("group"),
 		Top:      q.Get("top"),
 		Refresh:  q.Get("refresh"),
 		Roots:    q.Get("roots") == "1",
 		Archived: q.Get("archived") == "1",
 	}
+	spec.filters = filters
 	switch filters.Period {
-	case "", "today", "week":
+	case "", "today", "week", "custom":
 	default:
 		filters.Period = ""
 	}
@@ -429,6 +444,22 @@ func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 			filters.Project = abs
 		}
 	}
+	if filters.Delta && !ws.opts.history {
+		spec.err = errors.New("latest delta view requires --history")
+		return spec
+	}
+	if filters.Since != "" {
+		if filters.Period != "" && filters.Period != "custom" {
+			spec.err = errors.New("use only one of period and since")
+			return spec
+		}
+		filters.Period = "custom"
+	}
+	if filters.Period == "custom" && filters.Since == "" {
+		spec.err = errors.New("custom period requires a since value")
+		return spec
+	}
+	spec.filters = filters
 
 	now := time.Now()
 	var since time.Time
@@ -437,6 +468,13 @@ func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 		since = localMidnight(now)
 	case "week":
 		since = now.Add(-7 * 24 * time.Hour)
+	case "custom":
+		parsed, err := parseSince(filters.Since, now)
+		if err != nil {
+			spec.err = err
+			return spec
+		}
+		since = parsed
 	}
 	pageSize, err := strconv.Atoi(filters.Top)
 	if err != nil || pageSize < 0 {
@@ -458,29 +496,69 @@ func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 	if dir != "asc" && dir != "desc" {
 		dir = defaultDir(sortField)
 	}
-	return requestSpec{
-		filters:  filters,
-		refresh:  refresh,
-		rawQuery: r.URL.RawQuery,
-		query:    q,
-		dir:      dir,
-		pageSize: pageSize,
-		page:     page,
-		options: ReportOptions{
-			Session:         filters.Session,
-			RootsOnly:       filters.Roots,
-			Project:         filters.Project,
-			TitleQuery:      filters.Title,
-			IncludeArchived: filters.Archived,
-			Since:           since,
-			GroupBy:         filters.Group,
-			Sort:            sortField,
-			Desc:            dir == "desc",
-			Cost:            ws.opts.cost,
-			Prices:          ws.prices,
-			PriceSource:     ws.priceSource,
-		},
+	spec.filters = filters
+	spec.refresh = refresh
+	spec.dir = dir
+	spec.pageSize = pageSize
+	spec.page = page
+	spec.options = ReportOptions{
+		Session:         filters.Session,
+		RootsOnly:       filters.Roots,
+		Project:         filters.Project,
+		TitleQuery:      filters.Title,
+		IncludeArchived: filters.Archived,
+		Since:           since,
+		GroupBy:         filters.Group,
+		HistoryRequired: ws.opts.budget > 0,
+		Sort:            sortField,
+		Desc:            dir == "desc",
+		Cost:            ws.opts.cost,
+		Prices:          ws.prices,
+		PriceSource:     ws.priceSource,
 	}
+	return spec
+}
+
+// loadSessionsForReport loads live sessions and reads, but never appends to,
+// the history timeline. CLI runs and --history --watch are the writers; web
+// requests are read-only so they cannot steal a CLI delta interval.
+func (ws *webServer) loadSessionsForReport() ([]Session, []historySnapshot, HistoryInfo, []string, error) {
+	sessions, warnings, err := loadSessions(ws.opts.vibeHome)
+	if err != nil {
+		return nil, nil, HistoryInfo{}, nil, err
+	}
+	if !ws.opts.history {
+		return sessions, nil, HistoryInfo{}, warnings, nil
+	}
+	if ws.opts.historyPath == "" {
+		return nil, nil, HistoryInfo{}, nil, errors.New("history file path is empty")
+	}
+	absolutePath, err := filepath.Abs(ws.opts.historyPath)
+	if err != nil {
+		return nil, nil, HistoryInfo{}, nil, fmt.Errorf("resolve history path: %w", err)
+	}
+	absolutePath = filepath.Clean(absolutePath)
+	snapshots, historyWarnings, err := readHistorySnapshots(absolutePath)
+	if err != nil {
+		return nil, nil, HistoryInfo{}, nil, err
+	}
+	warnings = append(warnings, historyWarnings...)
+	return sessions, snapshots, makeHistoryInfo(absolutePath, snapshots), warnings, nil
+}
+
+func appendUniqueWarnings(groups ...[]string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, group := range groups {
+		for _, warning := range group {
+			if seen[warning] {
+				continue
+			}
+			seen[warning] = true
+			out = append(out, warning)
+		}
+	}
+	return out
 }
 
 func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -488,33 +566,49 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	theme := ws.theme(r)
 	base := indexData{
-		Title:       "vibe-usage",
-		GeneratedAt: now.Format("2006-01-02 15:04:05 MST"),
-		VibeHome:    ws.opts.vibeHome,
-		Filters:     spec.filters,
-		Query:       spec.query,
-		Sort:        spec.options.Sort,
-		Dir:         spec.dir,
-		Theme:       theme,
-		ThemeMeta:   themeMeta(theme),
-		ThemeAttr:   themeAttr(theme),
-		Path:        r.URL.RequestURI(),
+		Title:          "vibe-usage",
+		GeneratedAt:    now.Format("2006-01-02 15:04:05 MST"),
+		VibeHome:       ws.opts.vibeHome,
+		Filters:        spec.filters,
+		HistoryEnabled: ws.opts.history,
+		Query:          spec.query,
+		Sort:           spec.options.Sort,
+		Dir:            spec.dir,
+		Theme:          theme,
+		ThemeMeta:      themeMeta(theme),
+		ThemeAttr:      themeAttr(theme),
+		Path:           r.URL.RequestURI(),
+	}
+	if spec.err != nil {
+		base.Error = spec.err.Error()
+		ws.render(w, http.StatusBadRequest, "index.html", base)
+		return
 	}
 
-	sessions, loadWarnings, err := loadSessions(ws.opts.vibeHome)
+	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport()
 	if err != nil {
 		base.Error = err.Error()
 		ws.render(w, http.StatusInternalServerError, "index.html", base)
 		return
 	}
-	report, err := buildReport(ws.opts.vibeHome, sessions, loadWarnings, spec.options, now)
+	report, err := buildReportWithHistory(ws.opts.vibeHome, sessions, snapshots, ws.opts.history, spec.filters.Delta, historyInfo, loadWarnings, spec.options, now)
 	if err != nil {
 		base.Error = err.Error()
 		ws.render(w, http.StatusBadRequest, "index.html", base)
 		return
 	}
 	data := buildIndexData(report, spec, now)
-	data.Trend = ws.buildTrend(report, spec, sessions, now)
+	data.HistoryEnabled = ws.opts.history
+	trend := ws.buildTrend(report, spec, sessions, snapshots, historyInfo, now)
+	data.Trend = trend.columns
+	data.Warnings = appendUniqueWarnings(data.Warnings, trend.warnings)
+	data.Notices = appendUniqueWarnings(data.Notices, trend.notices)
+	if trend.fromHistory {
+		data.TrendNote = "Recorded deltas assigned to each interval's ending snapshot; usage before the first snapshot is unavailable."
+		if report.History == nil || !report.History.RecordedDeltas {
+			data.CardsNote = "Summary cards show live cumulative counters; the trend below uses recorded deltas."
+		}
+	}
 	data.Theme = theme
 	data.ThemeMeta = themeMeta(theme)
 	data.ThemeAttr = themeAttr(theme)
@@ -527,13 +621,18 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 // always cover the full filtered set, ignoring any row limit.
 func (ws *webServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	spec := ws.parseRequest(r)
+	now := time.Now()
+	if spec.err != nil {
+		http.Error(w, spec.err.Error(), http.StatusBadRequest)
+		return
+	}
 
-	sessions, loadWarnings, err := loadSessions(ws.opts.vibeHome)
+	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	report, err := buildReport(ws.opts.vibeHome, sessions, loadWarnings, spec.options, time.Now())
+	report, err := buildReportWithHistory(ws.opts.vibeHome, sessions, snapshots, ws.opts.history, spec.filters.Delta, historyInfo, loadWarnings, spec.options, now)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -606,17 +705,21 @@ func (ws *webServer) render(w http.ResponseWriter, status int, name string, data
 
 func buildIndexData(report Report, spec requestSpec, now time.Time) indexData {
 	data := indexData{
-		GeneratedAt:    now.Format("2006-01-02 15:04:05 MST"),
-		VibeHome:       report.VibeHome,
-		Scope:          strings.Join(buildScopeParts(report), ", "),
-		Filters:        spec.filters,
-		RefreshSeconds: spec.refresh,
-		Warnings:       report.Warnings,
-		Grouping:       report.Scope.GroupBy != "",
-		CostEnabled:    report.CostEnabled,
-		Query:          spec.query,
-		Sort:           spec.options.Sort,
-		Dir:            spec.dir,
+		GeneratedAt:     now.Format("2006-01-02 15:04:05 MST"),
+		VibeHome:        report.VibeHome,
+		Scope:           strings.Join(buildScopeParts(report), ", "),
+		Filters:         spec.filters,
+		RefreshSeconds:  spec.refresh,
+		Warnings:        report.Warnings,
+		Notices:         report.Notices,
+		Grouping:        report.Scope.GroupBy != "",
+		CostEnabled:     report.CostEnabled,
+		Query:           spec.query,
+		Sort:            spec.options.Sort,
+		Dir:             spec.dir,
+		HistorySummary:  historySummary(report.History),
+		HistoryRecorded: report.History != nil && report.History.RecordedDeltas,
+		TrendNote:       "By each session's last-active day; counters are cumulative over session lifetime.",
 	}
 
 	summary := report.Summary
@@ -630,9 +733,15 @@ func buildIndexData(report Report, spec requestSpec, now time.Time) indexData {
 	if summary.InputTokens > 0 {
 		cachedSub = fmt.Sprintf("%.1f%% cache hit rate", summary.CacheHitRate*100)
 	}
+	contextValue := formatInt(summary.ContextTokens)
+	contextSub := "current windows"
+	if report.History != nil && report.History.RecordedDeltas {
+		contextValue = "-"
+		contextSub = "not stored in history"
+	}
 	data.Cards = append(data.Cards,
 		card{Label: "Cached input", Value: formatInt(summary.CachedInputTokens), Sub: cachedSub},
-		card{Label: "Context tokens", Value: formatInt(summary.ContextTokens), Sub: "current windows"},
+		card{Label: "Context tokens", Value: contextValue, Sub: contextSub},
 	)
 	if report.CostEnabled {
 		data.Cards = append(data.Cards, card{Label: "Estimated cost", Value: fmt.Sprintf("$%.2f", summary.CostUSD), Sub: report.PriceSource})
@@ -915,22 +1024,47 @@ func buildPager(spec requestSpec, page, pages, total int) *pagerInfo {
 	return p
 }
 
-// buildTrend returns the daily trend for the dashboard: the by-day grouping
-// of the current filters, or a second report grouped by day when the main
-// view is grouped differently.
-func (ws *webServer) buildTrend(main Report, spec requestSpec, sessions []Session, now time.Time) []trendCol {
+type trendResult struct {
+	columns     []trendCol
+	warnings    []string
+	notices     []string
+	fromHistory bool
+}
+
+// buildTrend returns the daily trend for the dashboard. History-enabled
+// servers use recorded deltas; warnings and informational notices stay
+// separate so expected coverage limits do not trigger strict mode.
+func (ws *webServer) buildTrend(main Report, spec requestSpec, sessions []Session, snapshots []historySnapshot, info HistoryInfo, now time.Time) trendResult {
 	if spec.filters.Group == "day" {
-		return buildTrendCols(main)
+		if ws.opts.history && len(snapshots) >= 2 && main.History != nil && main.History.RecordedDeltas {
+			return trendResult{columns: buildTrendCols(main), fromHistory: true}
+		}
+		return trendResult{columns: buildTrendCols(main)}
 	}
 	options := spec.options
 	options.GroupBy = "day"
 	options.Sort = ""
 	options.Desc = false
+	if ws.opts.history {
+		options.Top = 0
+		if len(snapshots) >= 2 {
+			trendReport, err := buildHistoryReport(ws.opts.vibeHome, sessions, snapshots, spec.filters.Delta, info, nil, options, now)
+			if err == nil {
+				return trendResult{columns: buildTrendCols(trendReport), warnings: trendReport.Warnings, notices: trendReport.Notices, fromHistory: true}
+			}
+			return trendResult{warnings: []string{fmt.Sprintf("history trend unavailable: %v", err)}}
+		}
+		trendReport, err := buildReport(ws.opts.vibeHome, sessions, nil, options, now)
+		if err != nil {
+			return trendResult{notices: []string{historyBaselineNotice(info)}}
+		}
+		return trendResult{columns: buildTrendCols(trendReport), notices: []string{historyBaselineNotice(info)}}
+	}
 	trendReport, err := buildReport(ws.opts.vibeHome, sessions, nil, options, now)
 	if err != nil {
-		return nil
+		return trendResult{}
 	}
-	return buildTrendCols(trendReport)
+	return trendResult{columns: buildTrendCols(trendReport)}
 }
 
 func buildTrendCols(report Report) []trendCol {

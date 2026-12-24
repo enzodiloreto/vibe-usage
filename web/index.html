@@ -7,6 +7,7 @@
     <div>
       <h1>vibe-usage</h1>
       <p class="meta">Generated {{.GeneratedAt}} &middot; {{.VibeHome}}{{if .Scope}} &middot; {{.Scope}}{{end}}</p>
+      {{if .HistorySummary}}<p class="meta">History: {{.HistorySummary}}</p>{{end}}
     </div>
     {{template "themeform" .}}
   </header>
@@ -29,7 +30,12 @@
           <option value=""{{if eq .Filters.Period ""}} selected{{end}}>All time</option>
           <option value="today"{{if eq .Filters.Period "today"}} selected{{end}}>Today</option>
           <option value="week"{{if eq .Filters.Period "week"}} selected{{end}}>Last 7 days</option>
+          <option value="custom"{{if eq .Filters.Period "custom"}} selected{{end}}>Custom since</option>
         </select>
+      </label>
+      <label>Custom since
+        <input type="text" name="since" value="{{.Filters.Since}}" placeholder="72h, 2026-01-02, RFC3339" aria-describedby="since-help">
+        <span id="since-help" class="meta">Duration, local date, or RFC3339 timestamp. Used with Custom since.</span>
       </label>
       <label>Group by
         <select name="group">
@@ -50,12 +56,14 @@
           <option value="60"{{if eq .Filters.Refresh "60"}} selected{{end}}>60s</option>
         </select>
       </label>
+      {{if .HistoryEnabled}}<label class="check"><input type="checkbox" name="delta" value="1"{{if .Filters.Delta}} checked{{end}}> Latest recorded delta</label>{{end}}
       <label class="check"><input type="checkbox" name="roots" value="1"{{if .Filters.Roots}} checked{{end}}> Roots only</label>
       <label class="check"><input type="checkbox" name="archived" value="1"{{if .Filters.Archived}} checked{{end}}> Archived</label>
       <button type="submit">Apply</button>
       <a href="/" class="reset">Reset</a>
     </form>
     {{if not .Error}}
+
       {{if .Cards}}
       <section class="cards" aria-label="Summary">
         {{range .Cards}}
@@ -65,6 +73,14 @@
           {{if .Sub}}<span class="sub">{{.Sub}}</span>{{end}}
         </div>
         {{end}}
+      </section>
+      {{end}}
+      {{if .CardsNote}}<p class="meta">{{.CardsNote}}</p>{{end}}
+
+      {{if .Notices}}
+      <section class="warnings" aria-label="Notes">
+        <strong>Notes</strong>
+        <ul>{{range .Notices}}<li>{{.}}</li>{{end}}</ul>
       </section>
       {{end}}
       {{if .Warnings}}
@@ -89,7 +105,7 @@
           </div>
           {{end}}
         </div>
-        <p class="meta">By each session's last-active day; counters are cumulative over session lifetime.</p>
+        <p class="meta">{{.TrendNote}}</p>
       </section>
       {{end}}
       {{if .Grouping}}
@@ -165,7 +181,7 @@
         </div>
         {{if .Pager}}
         <nav class="pager" aria-label="Pagination">
-          <span>Page {{.Pager.Page}} of {{.Pager.Pages}} &middot; {{.Pager.Total}} sessions</span>
+          <span>Page {{.Pager.Page}} of {{.Pager.Pages}} &middot; {{.Pager.Total}} {{if $.HistoryRecorded}}rows{{else}}sessions{{end}}</span>
           <span class="pager-links">
             {{if .Pager.PrevURL}}<a href="{{.Pager.PrevURL}}">&larr; Prev</a>{{end}}
             {{if .Pager.NextURL}}<a href="{{.Pager.NextURL}}">Next &rarr;</a>{{end}}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,6 +258,60 @@ func TestHistoryFlags(t *testing.T) {
 	}
 	if !opts.history || !filepath.IsAbs(opts.historyPath) {
 		t.Fatalf("history-file should imply history and an absolute path: %+v", opts)
+	}
+}
+
+func TestWebHistoryTrend(t *testing.T) {
+	home := t.TempDir()
+	historyPath := filepath.Join(t.TempDir(), "history.jsonl")
+	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 100, TotalTokens: 100})
+	if _, err := recordHistorySnapshot(historyPath, "", []Session{historyTestSession("root-a", Usage{InputTokens: 100, TotalTokens: 100})}, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 160, TotalTokens: 160})
+	if _, err := recordHistorySnapshot(historyPath, "", []Session{historyTestSession("root-a", Usage{InputTokens: 160, TotalTokens: 160})}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newHandler(cliOptions{vibeHome: home, history: true, historyPath: historyPath, statePath: filepath.Join(t.TempDir(), "state.json")}, PriceTable{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	code, body := get(t, srv.URL+"/")
+	if code != 200 || !strings.Contains(body, "History:") || !strings.Contains(body, "Recorded deltas") {
+		t.Fatalf("history dashboard status=%d body=%s", code, body)
+	}
+	code, body = get(t, srv.URL+"/?group=day")
+	if code != 200 {
+		t.Fatalf("history dashboard status=%d body=%s", code, body)
+	}
+	if !strings.Contains(body, "Recorded deltas") || !strings.Contains(body, "earlier usage unavailable") {
+		t.Errorf("history trend explanation missing:\n%s", body)
+	}
+
+	code, body = get(t, srv.URL+"/export?format=json&group=day")
+	if code != 200 {
+		t.Fatalf("history export status=%d body=%s", code, body)
+	}
+	var report Report
+	if err := json.Unmarshal([]byte(body), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Summary.TotalTokens != 60 || report.History == nil || report.History.Snapshots != 2 {
+		t.Fatalf("history export = %+v, want 60 recorded tokens from two snapshots", report)
+	}
+	after, err := os.ReadFile(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("read-only web requests modified the history file")
 	}
 }
 
