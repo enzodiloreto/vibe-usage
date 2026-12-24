@@ -42,6 +42,8 @@ type cliOptions struct {
 	since           time.Time // derived from sinceRaw/today/week
 	delta           bool
 	statePath       string
+	history         bool
+	historyPath     string
 	cost            bool
 	pricesPath      string
 	pricesCachePath string
@@ -186,6 +188,8 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.week, "week", false, "only include sessions active in the last 7 days (rolling)")
 	flags.BoolVar(&opts.delta, "delta", false, "report only usage accumulated since the previous run (uses a state file)")
 	flags.StringVar(&opts.statePath, "state", "", "delta state file (default: <user cache dir>/vibe-usage/state.json)")
+	flags.BoolVar(&opts.history, "history", false, "record JSONL snapshots and use recorded deltas for period, grouped, delta, and budget reports")
+	flags.StringVar(&opts.historyPath, "history-file", "", "history JSONL file (default: <user cache dir>/vibe-usage/history.jsonl; implies --history)")
 	flags.BoolVar(&opts.cost, "cost", false, "estimate cost in USD using auto-refreshed Mistral prices")
 	flags.StringVar(&opts.pricesPath, "prices", "", "explicit price table JSON file; disables automatic downloads")
 	flags.BoolVar(&opts.refreshPrices, "refresh-prices", false, "force an immediate Mistral price update (automatic when the cache is stale)")
@@ -329,11 +333,18 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		return opts, errors.New("auth token without serve")
 	}
 
+	historyFileSet := false
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "prices" {
+		switch f.Name {
+		case "prices":
 			opts.pricesSet = true
+		case "history-file":
+			historyFileSet = true
 		}
 	})
+	if historyFileSet {
+		opts.history = true
+	}
 	if opts.pricesPath == "" {
 		if dir, err := os.UserConfigDir(); err == nil {
 			opts.pricesPath = filepath.Join(dir, "vibe-usage", "prices.json")
@@ -349,9 +360,18 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 			opts.statePath = filepath.Join(dir, "vibe-usage", "state.json")
 		}
 	}
+	if opts.historyPath == "" {
+		if dir, err := os.UserCacheDir(); err == nil {
+			opts.historyPath = filepath.Join(dir, "vibe-usage", "history.jsonl")
+		}
+	}
 	if opts.delta && opts.statePath == "" {
 		fmt.Fprintln(stderr, "vibe-usage: cannot determine a state file location; pass --state")
 		return opts, errors.New("no state file path")
+	}
+	if opts.history && opts.historyPath == "" {
+		fmt.Fprintln(stderr, "vibe-usage: cannot determine a history file location; pass --history-file")
+		return opts, errors.New("no history file path")
 	}
 
 	if opts.project != "" {
@@ -361,6 +381,15 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 			return opts, err
 		}
 		opts.project = absolute
+	}
+
+	if opts.historyPath != "" {
+		absoluteHistory, err := filepath.Abs(opts.historyPath)
+		if err != nil {
+			fmt.Fprintln(stderr, "vibe-usage:", err)
+			return opts, err
+		}
+		opts.historyPath = absoluteHistory
 	}
 
 	absoluteHome, err := filepath.Abs(opts.vibeHome)
@@ -423,7 +452,7 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 
 	cache := sessionCache{}
 	var prevState *deltaState
-	if opts.delta {
+	if opts.delta && !opts.history {
 		state, err := loadDeltaState(opts.statePath)
 		switch {
 		case err != nil:
@@ -435,14 +464,25 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 	}
 
 	printReport := func() error {
+		now := time.Now()
 		sessions, loadWarnings, err := loadSessionsCached(opts.vibeHome, cache)
 		if err != nil {
 			return err
 		}
 
 		reportSessions := sessions
+		if opts.history {
+			recorded, recordErr := recordHistorySnapshot(opts.historyPath, opts.statePath, sessions, now)
+			if recordErr != nil {
+				return recordErr
+			}
+			loadWarnings = append(loadWarnings, recorded.warnings...)
+			for _, notice := range recorded.notices {
+				fmt.Fprintln(stderr, "note:", notice)
+			}
+		}
 		var deltaSince *time.Time
-		if opts.delta {
+		if opts.delta && !opts.history {
 			var clamped int
 			reportSessions, clamped = computeDeltas(sessions, prevState)
 			if clamped > 0 {
@@ -466,7 +506,7 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			Cost:            opts.cost,
 			Prices:          prices,
 			PriceSource:     priceSource,
-		}, time.Now())
+		}, now)
 		if err != nil {
 			return err
 		}
@@ -500,8 +540,7 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			}
 		}
 
-		if opts.delta {
-			now := time.Now()
+		if opts.delta && !opts.history {
 			if err := saveDeltaState(opts.statePath, sessions, now); err != nil {
 				return fmt.Errorf("save delta state: %w", err)
 			}

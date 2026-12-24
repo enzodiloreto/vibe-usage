@@ -46,6 +46,7 @@ type Session struct {
 	Usage            Usage             `json:"usage"`
 	CostUSD          float64           `json:"cost_usd,omitempty"`
 	Source           string            `json:"source"`
+	HistoryDay       string            `json:"history_day,omitempty"`
 }
 
 // activeTime returns the session's last activity timestamp, or the zero time
