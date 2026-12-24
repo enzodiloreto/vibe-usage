@@ -50,6 +50,9 @@ func compactScope(report Report) string {
 	if report.Scope.GroupBy != "" {
 		parts = append(parts, "by-"+report.Scope.GroupBy)
 	}
+	if report.History != nil && report.History.RecordedDeltas {
+		parts = append(parts, "history")
+	}
 	return strings.Join(parts, "+")
 }
 

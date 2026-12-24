@@ -197,7 +197,7 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.Float64Var(&opts.budget, "budget", 0, "exit with code 3 when the estimated cost exceeds this many USD (requires --cost)")
 	flags.BoolVar(&opts.includeArchived, "include-archived", false, "include archived sessions (excluded by default)")
 	flags.BoolVar(&opts.breakdown, "breakdown", false, "print the context breakdown (system/tools/skills/conversation) after the report")
-	flags.BoolVar(&opts.strict, "strict", false, "exit non-zero if any session file produces warnings")
+	flags.BoolVar(&opts.strict, "strict", false, "exit non-zero on data warnings (informational notices do not fail)")
 	flags.StringVar(&opts.completions, "completions", "", "print a shell completion script (bash, zsh, or fish) and exit")
 	flags.BoolVar(&opts.serve, "serve", false, "serve the web UI over HTTP instead of printing a report")
 	flags.StringVar(&opts.addr, "addr", "127.0.0.1:8080", "listen address for --serve")
@@ -471,17 +471,20 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 		}
 
 		reportSessions := sessions
+		var deltaSince *time.Time
+		var snapshots []historySnapshot
+		historyInfo := HistoryInfo{}
+		var historyNotices []string
 		if opts.history {
 			recorded, recordErr := recordHistorySnapshot(opts.historyPath, opts.statePath, sessions, now)
 			if recordErr != nil {
 				return recordErr
 			}
+			snapshots = recorded.snapshots
+			historyInfo = recorded.info
+			historyNotices = recorded.notices
 			loadWarnings = append(loadWarnings, recorded.warnings...)
-			for _, notice := range recorded.notices {
-				fmt.Fprintln(stderr, "note:", notice)
-			}
 		}
-		var deltaSince *time.Time
 		if opts.delta && !opts.history {
 			var clamped int
 			reportSessions, clamped = computeDeltas(sessions, prevState)
@@ -494,7 +497,7 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			}
 		}
 
-		report, err := buildReport(opts.vibeHome, reportSessions, loadWarnings, ReportOptions{
+		reportOptions := ReportOptions{
 			Session:         opts.session,
 			RootsOnly:       opts.rootsOnly,
 			Project:         opts.project,
@@ -503,18 +506,28 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			DeltaSince:      deltaSince,
 			Top:             opts.top,
 			GroupBy:         opts.groupBy,
+			HistoryRequired: opts.budget > 0,
 			Cost:            opts.cost,
 			Prices:          prices,
 			PriceSource:     priceSource,
-		}, now)
+		}
+		if opts.history && opts.delta && len(snapshots) >= 2 {
+			since := snapshots[len(snapshots)-2].RecordedAt
+			reportOptions.DeltaSince = &since
+		}
+		report, err := buildReportWithHistory(opts.vibeHome, reportSessions, snapshots, opts.history, opts.delta, historyInfo, loadWarnings, reportOptions, now)
 		if err != nil {
 			return err
 		}
+		report.Notices = append(report.Notices, historyNotices...)
 		if opts.strict && len(report.Warnings) > 0 {
 			return fmt.Errorf("strict mode: %d warning(s): %s", len(report.Warnings), strings.Join(report.Warnings, "; "))
 		}
 		for _, warning := range report.Warnings {
 			fmt.Fprintln(stderr, "warning:", warning)
+		}
+		for _, notice := range report.Notices {
+			fmt.Fprintln(stderr, "note:", notice)
 		}
 
 		switch {
@@ -586,6 +599,9 @@ func printHuman(w io.Writer, report Report, showBreakdown bool) error {
 	fmt.Fprintf(w, "Generated at: %s\n", report.GeneratedAt.Format(time.RFC3339))
 	fmt.Fprintf(w, "Vibe home: %s\n", report.VibeHome)
 	fmt.Fprintf(w, "Scope: %s\n", strings.Join(buildScopeParts(report), ", "))
+	if report.History != nil {
+		fmt.Fprintf(w, "History: %s\n", historySummary(report.History))
+	}
 	fmt.Fprintf(w, "Sessions: %d (%d root, %d subagent)\n", report.Summary.Sessions, report.Summary.RootSessions, report.Summary.ChildSessions)
 	fmt.Fprintf(w, "Input tokens: %s\n", formatInt(report.Summary.InputTokens))
 	fmt.Fprintf(w, "Output tokens: %s\n", formatInt(report.Summary.OutputTokens))
@@ -633,7 +649,11 @@ func buildScopeParts(report Report) []string {
 		parts = append(parts, "project "+report.Scope.Project)
 	}
 	if report.Scope.Since != nil {
-		parts = append(parts, "active since "+report.Scope.Since.Local().Format("2006-01-02 15:04"))
+		label := "active since "
+		if report.History != nil && report.History.RecordedDeltas {
+			label = "recorded since "
+		}
+		parts = append(parts, label+report.Scope.Since.Local().Format("2006-01-02 15:04"))
 	}
 	if report.Scope.DeltaSince != nil {
 		parts = append(parts, "delta since "+report.Scope.DeltaSince.Local().Format("2006-01-02 15:04:05"))
@@ -643,6 +663,9 @@ func buildScopeParts(report Report) []string {
 	}
 	if report.Scope.IncludeArchived {
 		parts = append(parts, "including archived")
+	}
+	if report.History != nil && report.History.RecordedDeltas {
+		parts = append(parts, "recorded history")
 	}
 	return parts
 }

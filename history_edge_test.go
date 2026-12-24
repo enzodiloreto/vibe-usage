@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +43,58 @@ func TestHistorySkipsNegativeCounters(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(warnings, "\n"), "negative") {
 		t.Errorf("negative-counter warning missing: %v", warnings)
+	}
+}
+
+func TestHistoryBaselineFallbackIsLabelled(t *testing.T) {
+	now := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	session := historyTestSession("a", Usage{InputTokens: 100, TotalTokens: 100})
+	snapshots := []historySnapshot{historyTestSnapshot(now, session)}
+	report, err := buildReportWithHistory("home", []Session{session}, snapshots, true, false, makeHistoryInfo("history", snapshots), nil, ReportOptions{GroupBy: "day"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.History == nil || report.History.RecordedDeltas || !report.History.EarlierUsageUnavailable {
+		t.Fatalf("fallback history marker = %+v", report.History)
+	}
+	if !strings.Contains(strings.Join(report.Notices, "\n"), "only a baseline") {
+		t.Errorf("baseline notice missing: %v", report.Notices)
+	}
+}
+
+func TestHistoryWatchRecordsEveryTick(t *testing.T) {
+	home := t.TempDir()
+	historyPath := filepath.Join(t.TempDir(), "history.jsonl")
+	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 10, TotalTokens: 10})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr syncBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, cliOptions{
+			vibeHome: home, history: true, historyPath: historyPath,
+			statePath: filepath.Join(t.TempDir(), "state.json"),
+			json:      true, watch: true, interval: 10 * time.Millisecond,
+		}, &stdout, &stderr)
+	}()
+	if !waitFor(t, 5*time.Second, func() bool {
+		data, err := os.ReadFile(historyPath)
+		return err == nil && bytes.Count(data, []byte{'\n'}) >= 2
+	}) {
+		cancel()
+		<-done
+		t.Fatal("watch did not record a second snapshot")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	snapshots, warnings, err := readHistorySnapshots(historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshots) < 2 || len(warnings) != 0 {
+		t.Fatalf("watch snapshots=%d warnings=%v", len(snapshots), warnings)
 	}
 }
 
@@ -98,6 +152,38 @@ func TestHistoryLockRemovalChecksOwnership(t *testing.T) {
 	}
 }
 
+func TestHistoryStrictAllowsCoverageNotices(t *testing.T) {
+	home := t.TempDir()
+	writeListing(t, home, "root-a", "root-a", "", Usage{InputTokens: 10, TotalTokens: 10})
+	opts := cliOptions{
+		vibeHome: home, history: true, historyPath: filepath.Join(t.TempDir(), "history.jsonl"),
+		statePath: filepath.Join(t.TempDir(), "state.json"), groupBy: "day", strict: true, interval: time.Second,
+	}
+	for i := 0; i < 2; i++ {
+		var stdout, stderr bytes.Buffer
+		if err := run(context.Background(), opts, &stdout, &stderr); err != nil {
+			t.Fatalf("strict history run %d failed on a coverage notice: %v (stderr=%s)", i+1, err, stderr.String())
+		}
+	}
+}
+
+func TestHistoryFutureIntervalsWarn(t *testing.T) {
+	now := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	snapshots := []historySnapshot{
+		historyTestSnapshot(now, historyTestSession("a", Usage{TotalTokens: 100})),
+		historyTestSnapshot(now.Add(time.Hour), historyTestSession("a", Usage{TotalTokens: 150})),
+	}
+	// The second snapshot is after the report time and must be excluded with
+	// a warning rather than silently disappearing.
+	report, err := buildHistoryReport("home", nil, snapshots, false, makeHistoryInfo("history", snapshots), nil, ReportOptions{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(report.Warnings, "\n"), "after the report time") {
+		t.Errorf("future interval warning missing: %v", report.Warnings)
+	}
+}
+
 func TestHistoryRepairsPartialTailOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.jsonl")
 	now := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
@@ -128,6 +214,24 @@ func TestHistoryRepairsPartialTailOnce(t *testing.T) {
 	}
 	if len(warnings) != 0 {
 		t.Errorf("repaired tail should not warn again: %v", warnings)
+	}
+}
+
+func TestHistoryTopLimitsDistinctSessions(t *testing.T) {
+	rows := []Session{
+		{ID: "a", Model: "m1", Usage: Usage{TotalTokens: 100}},
+		{ID: "a", Model: "m2", Usage: Usage{TotalTokens: 50}},
+		{ID: "b", Usage: Usage{TotalTokens: 120}},
+		{ID: "c", Usage: Usage{TotalTokens: 80}},
+	}
+	limited := limitHistoryRowsBySession(rows, 2)
+	if len(limited) != 3 {
+		t.Fatalf("limited rows = %d, want both a rows plus b: %+v", len(limited), limited)
+	}
+	for _, row := range limited {
+		if row.ID == "c" {
+			t.Fatalf("lowest-total session was not excluded: %+v", limited)
+		}
 	}
 }
 

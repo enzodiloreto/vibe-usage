@@ -100,6 +100,8 @@ type Report struct {
 	CostEnabled bool              `json:"cost_enabled,omitempty"`
 	PriceSource string            `json:"price_source,omitempty"`
 	Warnings    []string          `json:"warnings,omitempty"`
+	Notices     []string          `json:"notices,omitempty"`
+	History     *HistoryInfo      `json:"history,omitempty"`
 }
 
 type ReportOptions struct {
@@ -112,6 +114,7 @@ type ReportOptions struct {
 	DeltaSince      *time.Time
 	Top             int    // zero means no limit
 	GroupBy         string // "", "model", "project", or "day"
+	HistoryRequired bool   // use recorded deltas even without a period or grouping
 	Sort            string // optional re-sort field (used by the web UI)
 	Desc            bool   // sort descending when Sort is set
 	Cost            bool
@@ -857,6 +860,9 @@ func groupKey(session Session, groupBy string) string {
 			return session.WorkingDirectory
 		}
 	case "day":
+		if session.HistoryDay != "" {
+			return session.HistoryDay
+		}
 		if active := session.activeTime(); !active.IsZero() {
 			return active.Local().Format("2006-01-02")
 		}
