@@ -399,109 +399,33 @@ func makeHistoryInfo(path string, snapshots []historySnapshot) HistoryInfo {
 }
 
 // recordHistorySnapshot appends the current cumulative counters as a versioned
-// incremental record and returns the complete usable timeline. New records are
-// version 2: a full checkpoint when the file is empty or the delta chain has
-// grown past the checkpoint policy, a delta storing only changed/removed
-// sessions, or a lightweight marker on idle ticks. Version 1 files keep
-// working: the last version 1 snapshot anchors the first version 2 delta, so
-// old and new records mix safely on read. When the history is empty, an
-// existing legacy delta state is imported as the first baseline checkpoint.
+// incremental record and returns the complete usable timeline. The append
+// itself is bounded by the sidecar index (see appendHistoryRecord); the full
+// timeline is then read back for callers that build a report from it. New
+// records are version 2: a full checkpoint when the file is empty or the delta
+// chain has grown past the checkpoint policy, a delta storing only
+// changed/removed sessions, or a lightweight marker on idle ticks. Version 1
+// files keep working: the last version 1 snapshot anchors the first version 2
+// delta, so old and new records mix safely on read.
 func recordHistorySnapshot(path, legacyPath string, sessions []Session, now time.Time) (historyRecordResult, error) {
 	var result historyRecordResult
-	if path == "" {
-		return result, errors.New("history file path is empty")
+	outcome, err := appendHistoryRecord(path, legacyPath, sessions, now)
+	if err != nil {
+		return result, err
 	}
 	absolutePath, err := filepath.Abs(path)
 	if err != nil {
 		return result, fmt.Errorf("resolve history path: %w", err)
 	}
 	absolutePath = filepath.Clean(absolutePath)
-	if legacyPath != "" {
-		absoluteLegacy, legacyErr := filepath.Abs(legacyPath)
-		if legacyErr == nil && filepath.Clean(absoluteLegacy) == absolutePath {
-			return result, errors.New("history file and delta state file must be different")
-		}
-	}
-
-	unlock, err := lockHistory(absolutePath)
+	snapshots, readWarnings, err := readHistoryTimeline(absolutePath, time.Time{})
 	if err != nil {
 		return result, err
 	}
-	defer unlock()
-
-	repairWarning, err := repairHistoryTail(absolutePath)
-	if err != nil {
-		return result, err
-	}
-	lines, warnings, err := readHistoryLines(absolutePath)
-	if err != nil {
-		return result, err
-	}
-	if repairWarning != "" {
-		warnings = append(warnings, repairWarning)
-	}
-
-	// Import a legacy delta state as the first baseline checkpoint when the
-	// history is empty, preserving the exact migration notices.
-	if len(lines) == 0 && legacyPath != "" {
-		state, loadErr := loadDeltaState(legacyPath)
-		if loadErr != nil {
-			warnings = append(warnings, fmt.Sprintf("could not migrate delta state %s: %v", legacyPath, loadErr))
-		} else if state != nil {
-			if state.SavedAt.IsZero() {
-				warnings = append(warnings, fmt.Sprintf("could not migrate delta state %s: missing saved_at timestamp", legacyPath))
-			} else if state.SavedAt.After(now) {
-				warnings = append(warnings, fmt.Sprintf("could not migrate delta state %s: baseline %s is after the current snapshot %s", legacyPath, state.SavedAt.Format(time.RFC3339), now.Format(time.RFC3339)))
-			} else {
-				baseline := historySnapshotFromDelta(state, sessions)
-				record := &historyRecordV2{
-					Version:           historyVersionV2,
-					Type:              historyRecordCheckpoint,
-					RecordedAt:        baseline.RecordedAt,
-					Seq:               1,
-					MigratedFromDelta: true,
-					Sessions:          baseline.Sessions,
-				}
-				data, encodeErr := encodeV2Record(record)
-				if encodeErr != nil {
-					return result, encodeErr
-				}
-				if err := appendHistoryLine(absolutePath, data); err != nil {
-					return result, err
-				}
-				lines = append(lines, parsedHistoryLine{v2: record})
-				result.notices = append(result.notices, fmt.Sprintf("migrated delta state %s as the history baseline at %s", legacyPath, state.SavedAt.Format(time.RFC3339)))
-			}
-		}
-	}
-
-	snapshots := reconstructSnapshots(lines, time.Time{})
-	if len(snapshots) > 0 && now.Before(snapshots[len(snapshots)-1].RecordedAt) {
-		warnings = append(warnings, fmt.Sprintf("skip stale history snapshot at %s: latest appended snapshot is %s", now.Format(time.RFC3339), snapshots[len(snapshots)-1].RecordedAt.Format(time.RFC3339)))
-		result.snapshots = snapshots
-		result.info = makeHistoryInfo(absolutePath, snapshots)
-		result.warnings = warnings
-		return result, nil
-	}
-
-	// Replay from the latest full-state record to reconstruct the previous
-	// cumulative state and the delta-chain length. This replay is bounded by
-	// the checkpoint policy, not the archive length.
-	prev, lastSeq, deltaChain, chainBytes, _, _ := latestReconciledState(lines)
-	forceCheckpoint := deltaChain >= checkpointEveryDeltas || chainBytes >= checkpointEveryBytes
-	record := buildV2Record(prev, sessions, now, lastSeq+1, forceCheckpoint, false)
-	data, err := encodeV2Record(record)
-	if err != nil {
-		return result, err
-	}
-	if err := appendHistoryLine(absolutePath, data); err != nil {
-		return result, err
-	}
-	lines = append(lines, parsedHistoryLine{v2: record})
-	snapshots = reconstructSnapshots(lines, time.Time{})
 	result.snapshots = snapshots
 	result.info = makeHistoryInfo(absolutePath, snapshots)
-	result.warnings = warnings
+	result.warnings = append(outcome.Warnings, readWarnings...)
+	result.notices = outcome.Notices
 	return result, nil
 }
 

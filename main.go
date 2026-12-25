@@ -62,6 +62,10 @@ type cliOptions struct {
 	output          string
 	authToken       string
 	clearScreen     bool
+	compactHistory  bool             // compact the history file and exit (opt-in)
+	historyRetain   string           // retention window for --history-compact, e.g. 720h
+	retainAfter     time.Time        // derived cutoff from historyRetain
+	dryRun          bool             // preview --history-compact without writing
 	clock           func() time.Time // injectable clock; nil means time.Now
 }
 
@@ -135,6 +139,22 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		if !opts.cost && !opts.serve {
 			return 0
 		}
+	}
+	if opts.compactHistory {
+		// Explicit, opt-in maintenance. Dry run previews the cutoff and
+		// reclaimable space without writing; a real run verifies the
+		// replacement before switching files.
+		if opts.historyPath == "" {
+			fmt.Fprintln(stderr, "vibe-usage: cannot determine a history file location; pass --history-file")
+			return 2
+		}
+		result, err := compactHistory(opts.historyPath, compactOptions{DryRun: opts.dryRun, RetainAfter: opts.retainAfter})
+		if err != nil {
+			fmt.Fprintln(stderr, "vibe-usage:", err)
+			return 1
+		}
+		fmt.Fprintln(stderr, compactHistoryString(result))
+		return 0
 	}
 	if opts.serve {
 		if err := runServer(opts, stderr); err != nil {
@@ -219,6 +239,9 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.StringVar(&opts.completions, "completions", "", "print a shell completion script (bash, zsh, or fish) and exit")
 	flags.BoolVar(&opts.serve, "serve", false, "serve the web UI over HTTP instead of printing a report")
 	flags.BoolVar(&opts.record, "record", false, "with --serve, run a managed recorder owned by the web process (implies --history)")
+	flags.BoolVar(&opts.compactHistory, "history-compact", false, "compact the history file (opt-in; rewriting discards old records only with --history-retain)")
+	flags.StringVar(&opts.historyRetain, "history-retain", "", "with --history-compact, discard records older than this duration (e.g. 720h)")
+	flags.BoolVar(&opts.dryRun, "dry-run", false, "with --history-compact, preview the cutoff and reclaimable space without writing")
 	flags.StringVar(&opts.addr, "addr", "127.0.0.1:8080", "listen address for --serve")
 	flags.StringVar(&opts.output, "output", "", "write the report to FILE instead of stdout")
 	flags.StringVar(&opts.authToken, "auth-token", "", "require HTTP basic auth (user: vibe, password: TOKEN) for --serve")
@@ -373,6 +396,19 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	}
 	if opts.record {
 		opts.history = true // the managed recorder implies history
+	}
+	// Compaction and retention are explicit, opt-in maintenance operations.
+	if (opts.historyRetain != "" || opts.dryRun) && !opts.compactHistory {
+		fmt.Fprintln(stderr, "vibe-usage: --history-retain and --dry-run require --history-compact")
+		return opts, errors.New("retention flags require --history-compact")
+	}
+	if opts.historyRetain != "" {
+		d, err := time.ParseDuration(opts.historyRetain)
+		if err != nil || d <= 0 {
+			fmt.Fprintf(stderr, "vibe-usage: invalid --history-retain %q: use a positive duration like 720h\n", opts.historyRetain)
+			return opts, errors.New("invalid --history-retain")
+		}
+		opts.retainAfter = opts.now().Add(-d)
 	}
 	if opts.pricesPath == "" {
 		if dir, err := os.UserConfigDir(); err == nil {

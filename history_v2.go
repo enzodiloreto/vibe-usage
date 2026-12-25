@@ -209,11 +209,12 @@ func (s *reconstructedState) snapshot() historySnapshot {
 
 // reconstructSnapshots replays parsed lines into the full snapshot timeline,
 // reusing the exact event-computation path that version 1 reports use. When
-// since is non-zero, only snapshots recorded after `since` are returned, but
-// replay still starts from the latest full-state record (a v1 snapshot or a v2
-// checkpoint) at or before `since` so the first in-window delta is measured
-// against the correct baseline. This bounds windowed reads by the checkpoint
-// interval plus the window instead of the whole archive.
+// since is non-zero, the result is the baseline snapshot at or before `since`
+// followed by every snapshot recorded after `since`, so the first in-window
+// delta is measured against the correct pre-window baseline. Replay starts
+// from the latest full-state record (a v1 snapshot or a v2 checkpoint) at or
+// before `since`, bounding windowed reads by the checkpoint interval plus the
+// window instead of the whole archive.
 func reconstructSnapshots(lines []parsedHistoryLine, since time.Time) []historySnapshot {
 	// Find the latest full-state record index at or before `since` to bound
 	// replay. Full-state records are v1 snapshots and v2 checkpoints.
@@ -240,6 +241,7 @@ func reconstructSnapshots(lines []parsedHistoryLine, since time.Time) []historyS
 
 	state := &reconstructedState{sessions: make(map[string]Session)}
 	var snapshots []historySnapshot
+	var baseline *historySnapshot
 	for i := start; i < len(lines); i++ {
 		line := &lines[i]
 		switch {
@@ -255,9 +257,21 @@ func reconstructSnapshots(lines []parsedHistoryLine, since time.Time) []historyS
 		case line.v2 != nil:
 			state.applyV2(line.v2)
 		}
-		if since.IsZero() || state.at.After(since) {
+		if since.IsZero() {
 			snapshots = append(snapshots, state.snapshot())
+			continue
 		}
+		snap := state.snapshot()
+		if state.at.After(since) {
+			snapshots = append(snapshots, snap)
+		} else {
+			// At or before the window: keep the latest as the baseline so the
+			// first in-window delta is measured from the correct counters.
+			baseline = &snap
+		}
+	}
+	if baseline != nil {
+		snapshots = append([]historySnapshot{*baseline}, snapshots...)
 	}
 	return snapshots
 }
