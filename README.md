@@ -689,7 +689,9 @@ go test -run '^$' -bench . -benchmem ./...
 
 Push a `v*` tag; the release workflow builds archives with GoReleaser
 (`.goreleaser.yaml`) for linux/darwin/windows on amd64/arm64 and attaches them
-to a GitHub release. Locally: `goreleaser release --snapshot`.
+to a GitHub release with an auto-generated changelog. Locally:
+`goreleaser release --snapshot`. Notable changes are recorded in
+[CHANGELOG.md](CHANGELOG.md).
 
 Homebrew and Scoop formulas live in `packaging/` as templates validated against
 the real archive names and checksums, but **they are not published**: the
