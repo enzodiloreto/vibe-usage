@@ -4,9 +4,10 @@
 reports usage per session — or aggregated by model, project, or day — with
 optional cost estimation, delta tracking, recorded history, and budget alerts.
 
-![vibe-usage recorded-history dashboard with custom since, recorder status, and budget status, light theme](docs/dashboard-light.png)
+![vibe-usage recorded-history dashboard with a period comparison, insights panel, forecast, recorder status, and budget status, light theme](docs/dashboard-light.png)
 
-_The screenshots use a synthetic demo workspace with four recorded snapshots._
+_The screenshots use a synthetic demo workspace with two weeks of daily recorded
+snapshots, two models, and a subagent session._
 
 ## Quickstart
 
@@ -88,7 +89,9 @@ vibe-usage --csv                    # spreadsheet-friendly output
 vibe-usage --json                   # machine-readable output
 vibe-usage --watch                  # refresh every 5s
 vibe-usage --serve                  # read-only dashboard on http://127.0.0.1:8080
-vibe-usage --insights --cost        # cache savings, rankings, forecast
+vibe-usage --insights --cost        # cache savings, rankings, forecast, comparisons
+vibe-usage --cost --simulate-model mistral-nano   # what-if: reprice usage on a cheaper model
+vibe-usage --history-migrate --dry-run            # preview a v1<->v2 history format migration
 vibe-usage --compact                # one-line summary for shell prompts
 ```
 
@@ -126,10 +129,13 @@ Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
 | `--record` | With `--serve`, run a managed recorder owned by the web process (implies `--history`; default cadence `60s` when `--interval` is omitted) |
 | `--addr ADDR` | Listen address for `--serve` (default `127.0.0.1:8080`) |
 | `--auth-token TOKEN` | Require HTTP basic auth (user `vibe`, password TOKEN) for `--serve` |
-| `--insights` | Append derived insights (cache savings, cost rankings, forecast) to the report; requires `--cost` |
+| `--insights` | Append derived insights (cache savings, cost rankings, forecast, period comparisons, heavy sessions, cheaper-model what-ifs) to the report; requires `--cost` |
+| `--simulate-model ID` | With `--cost`, reprice the selected usage on this model ID as a what-if estimate (implies `--insights`; never changes settings) |
 | `--history-compact` | Compact the history file and exit (opt-in maintenance) |
 | `--history-retain D` | With `--history-compact`, discard records older than duration D (e.g. `720h`) |
-| `--dry-run` | With `--history-compact`, preview the cutoff and reclaimable space without writing |
+| `--history-migrate` | Migrate the history file between v1 and v2 record formats and exit (opt-in; backs up and verifies) |
+| `--history-migrate-to v1\|v2` | With `--history-migrate`, target format (default `v2`) |
+| `--dry-run` | With `--history-compact` or `--history-migrate`, preview the change without writing |
 | `--compact` | Print a single-line summary (for shell prompts and statuslines) |
 | `--config FILE` | Config file with default flag values (default `<user config dir>/vibe-usage/config.json`) |
 | `--output FILE` | Write the report to FILE instead of stdout |
@@ -306,6 +312,14 @@ stylesheet are embedded in the binary via `go:embed`. It offers:
   missing data
 - a leading projects & models breakdown with filtered drill-down links
   (`?project=...`, `?model=...`)
+- an **insights panel** (with `--cost` and recorded history): an
+  equivalent-window comparison — today vs the same time yesterday, last 7 days
+  vs the preceding 7 days, or month-to-date vs the prior month — stating both
+  windows and suppressing the percentage when a window is zero or not fully
+  covered; the cache hit-rate change in percentage points; a spend forecast
+  with estimated spend today and time-to-budget; flagged heavy sessions; and
+  cheaper-model what-ifs. Every estimate states its assumptions and is derived
+  locally from the recorded timeline and price table
 
 Custom periods and latest-delta views are ordinary bookmarkable URLs, and the
 same parameters are preserved by exports and detail links:
@@ -319,21 +333,21 @@ same parameters are preserved by exports and detail links:
 
 The latest-delta view shows only the most recent recorded interval:
 
-![vibe-usage latest recorded delta dashboard with recorder and budget status](docs/dashboard-delta.png)
+![vibe-usage latest recorded delta dashboard with recorder status, budget status, and insights](docs/dashboard-delta.png)
 
 `since` alone implies `period=custom`. Combining it with `today` or `week`,
 using `period=custom` without a value, or requesting `delta=1` without
 `--history` returns an HTTP 400 explanation. A baseline-only history retains
 the clearly labeled live fallback.
 
-Dark theme, with the same custom-period history controls and status banners:
+Dark theme, with the same period comparison, insights panel, and status banners:
 
-![vibe-usage recorded-history dashboard with custom since, recorder status, and budget status, dark theme](docs/dashboard-dark.png)
+![vibe-usage recorded-history dashboard with a period comparison, insights panel, recorder status, and budget status, dark theme](docs/dashboard-dark.png)
 
-Historical subagent session detail, showing its inherited model, recorded
-usage cards, and per-day interval rows:
+Historical session detail, showing recorded usage cards and per-day interval
+rows for the selected period:
 
-![vibe-usage historical subagent session detail with inherited model and recorded daily usage](docs/session-detail.png)
+![vibe-usage historical session detail with recorded usage cards and per-day interval rows](docs/session-detail.png)
 
 It binds to localhost by default. To expose it beyond localhost, set
 `--auth-token TOKEN` to require HTTP basic auth (username `vibe`, password
@@ -352,6 +366,29 @@ real cadence, last sample, next sample and any errors, and distinguishes this
 known in-process recorder from an external file whose writer liveness is
 unknown. Browser GETs, exports and auto-refresh never record samples, and no
 URL can enable recording or destructive maintenance.
+
+## Insights and what-ifs
+
+`--insights` (requires `--cost`) appends a derived insights section to the
+human report and an `insights` object to JSON. Every figure is computed locally
+from the report and the recorded timeline — never from an external service —
+and estimates state their assumptions:
+
+- cache hit rate and estimated cache savings;
+- top models and projects by estimated cost, with actual shares;
+- a spend **forecast** (projected month, estimated spend today, time-to-budget);
+- an equivalent-window **comparison** when a period filter is active (today vs
+  the same time yesterday, `--week` vs the preceding 7 days, or month-to-date
+  vs the prior month), stating both windows and suppressing the percentage when
+  a window is zero or not fully covered;
+- **heavy sessions** whose estimated cost dominates the selected total;
+- **cheaper-model what-ifs** for the leading models.
+
+`--simulate-model ID` reprices the entire selected usage on one model as a
+whole-report what-if (implied `--insights`). It never changes settings and only
+reports models with known prices. With `--history`, comparisons and the
+forecast use recorded deltas; without enough recorded coverage they report
+themselves unavailable rather than fabricating a number.
 
 ## Compact output
 
@@ -585,6 +622,28 @@ verified by reconstructing its timeline, and atomically renamed — an
 interrupted compaction leaves the original untouched. The default is to keep
 all history.
 
+### Format migration (opt-in)
+
+`--history-migrate` rewrites the history file between the v1 (full snapshot)
+and v2 (incremental) record formats. It reconstructs the cumulative timeline —
+the source of truth for both formats — and re-encodes it in the target version:
+to v1 it writes full snapshots; to v2 it writes a leading checkpoint then
+delta-encodes each later snapshot (markers on idle ticks). Use it to move an
+old v1 file forward, or to roll a v2 file back to v1 for an older binary:
+
+```sh
+vibe-usage --history-migrate --dry-run                 # preview the change
+vibe-usage --history-migrate                           # migrate to v2 (default)
+vibe-usage --history-migrate --history-migrate-to v1   # roll back to v1
+```
+
+The operation backs up the original to `<history>.pre-migrate.bak`, writes the
+replacement to a temporary file, verifies it reconstructs the identical
+timeline (same snapshots, timestamps, and per-session state), and only then
+atomically renames it into place. Any failure before the rename leaves the
+original byte-identical, and the backup remains for manual recovery. Unreadable
+records are refused rather than silently dropped.
+
 ### Recorder ownership
 
 Only one managed recorder may write a given history file at a time. `--serve
@@ -657,5 +716,18 @@ project is unlicensed and no licensing metadata is inserted into packages.
 - Relative time filters (`--today`, `--week`, `--since 72h`) now re-resolve on
   every watch tick against one clock value per report, so they cross local
   midnight correctly.
-- New opt-in flags: `--record`, `--insights`, `--history-compact`,
-  `--history-retain`, `--dry-run`.
+- Insights now include equivalent-window comparisons (today vs yesterday, last
+  7 days vs the preceding 7 days, month-to-date vs the prior month), heavy
+  session detection, cheaper-model what-ifs, the cache hit-rate change in
+  percentage points, and forecast extras (estimated spend today, time-to-budget).
+  They appear on the dashboard insights panel and via `--insights` /
+  `--simulate-model`, each stating its assumptions and suppressing claims with
+  insufficient evidence.
+- Dashboard history reads are bounded to the window a request actually needs
+  (report, trend, comparison, forecast) instead of rescanning the whole
+  archive; headline metadata still comes from the O(1) sidecar index.
+- A requested period that starts before the recorded history now emits an
+  explicit coverage-gap notice stating both timestamps.
+- New opt-in flags: `--record`, `--insights`, `--simulate-model`,
+  `--history-compact`, `--history-retain`, `--history-migrate`,
+  `--history-migrate-to`, `--dry-run`.
