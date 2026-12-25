@@ -119,6 +119,45 @@ func TestRenderedPagesContainNoJavaScript(t *testing.T) {
 	}
 }
 
+// TestRenderedPagesAreComplete guards against silent template-execution
+// failures. render intentionally ignores ExecuteTemplate errors because the
+// status line is already sent, so a template that references a field missing
+// from its data struct truncates mid-document while still returning HTTP 200
+// and a clean CSP — which the no-JavaScript gate alone cannot detect. Every
+// page must render a complete HTML document.
+func TestRenderedPagesAreComplete(t *testing.T) {
+	srv := zeroJSFixture(t)
+	pages := []string{
+		"/",
+		"/?period=week",
+		"/session/root-a",
+		"/heatmap",
+		"/heatmap?metric=cost",
+	}
+	for _, page := range pages {
+		code, _, body := fetchGet(t, srv.URL+page)
+		if code != http.StatusOK {
+			t.Errorf("GET %s: status %d, want 200", page, code)
+			continue
+		}
+		if !strings.Contains(body, "</html>") {
+			tail := body
+			if len(tail) > 120 {
+				tail = tail[len(tail)-120:]
+			}
+			t.Errorf("GET %s: truncated HTML document (missing </html>, %d bytes); template execution likely failed partway. tail: %q", page, len(body), tail)
+		}
+	}
+	// The heatmap body only renders after the shared head; its presence proves
+	// the whole template executed, not just the layout preamble.
+	for _, page := range []string{"/heatmap", "/heatmap?metric=cost"} {
+		_, _, body := fetchGet(t, srv.URL+page)
+		if !strings.Contains(body, "Daily spending heatmap") {
+			t.Errorf("GET %s: missing heatmap body; page did not render past the layout head", page)
+		}
+	}
+}
+
 func TestEmbeddedAssetsContainNoJavaScript(t *testing.T) {
 	for _, name := range []string{"web/layout.html", "web/index.html", "web/session.html", "web/heatmap.html", "web/style.css"} {
 		data, err := webFS.ReadFile(name)

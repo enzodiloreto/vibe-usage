@@ -1147,20 +1147,36 @@ func (ws *webServer) handleExport(w http.ResponseWriter, r *http.Request) {
 
 // heatmapPageData is the view model for the /heatmap page.
 type heatmapPageData struct {
-	Title       string
-	Theme       string
-	ThemeMeta   string
-	ThemeAttr   string
-	Path        string
-	BackURL     string
-	Error       string
-	CostEnabled bool
-	Metric      string
-	MetricURL   func(string) string
-	Months      []heatmapMonth
-	Table       []heatmapCell
-	Legend      []string
-	Note        string
+	Title          string
+	RefreshSeconds int
+	Theme          string
+	ThemeMeta      string
+	ThemeAttr      string
+	Path           string
+	BackURL        string
+	Error          string
+	CostEnabled    bool
+	Metric         string
+	query          url.Values
+	Months         []heatmapMonth
+	Table          []heatmapCell
+	Legend         []string
+	Note           string
+}
+
+// MetricURL builds a heatmap URL that selects the metric ("tokens" or "cost")
+// while preserving every other filter. It is a method rather than a
+// function-valued field because html/template invokes methods with arguments
+// but rejects function fields called with arguments, which truncated the page
+// mid-render (the error was swallowed by render after the status was sent).
+func (d heatmapPageData) MetricURL(metric string) string {
+	q := cloneValues(d.query)
+	if metric == "tokens" {
+		q.Del("metric")
+	} else {
+		q.Set("metric", metric)
+	}
+	return "/heatmap?" + q.Encode()
 }
 
 // handleHeatmap renders the server-rendered daily spending calendar (C3). It
@@ -1178,16 +1194,7 @@ func (ws *webServer) handleHeatmap(w http.ResponseWriter, r *http.Request) {
 		Path:        r.URL.RequestURI(),
 		BackURL:     backURL(r),
 		CostEnabled: ws.opts.cost,
-	}
-	// Metric toggle preserves filters.
-	base.MetricURL = func(metric string) string {
-		q := cloneValues(spec.query)
-		if metric == "tokens" {
-			q.Del("metric")
-		} else {
-			q.Set("metric", metric)
-		}
-		return "/heatmap?" + q.Encode()
+		query:       spec.query,
 	}
 	if spec.err != nil {
 		base.Error = spec.err.Error()

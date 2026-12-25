@@ -59,6 +59,18 @@ feature additions).
   now use the report's non-time filters, so a second project's larger usage
   cannot skew the first project's forecast or comparison.
 
+### Fixed — dashboard rendering
+
+- **Heatmap page rendered truncated.** The `/heatmap` template referenced the
+  shared layout's `RefreshSeconds` field, which `heatmapPageData` did not
+  define, and invoked a function-valued `MetricURL` field with arguments — both
+  of which `html/template` rejects partway through rendering. Because `render`
+  sends the status line before executing the template, the failure was silent:
+  the page returned HTTP 200 with a clean CSP but only the layout head. The data
+  struct now defines the field and exposes `MetricURL` as a method (matching the
+  dashboard's URL builders), and a regression test asserts every rendered page
+  is a complete HTML document.
+
 ### Added — performance
 
 - **Bounded recent reads.** `readHistoryTimeline` now seeks via the sidecar
