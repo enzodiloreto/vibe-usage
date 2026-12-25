@@ -7,6 +7,8 @@ feature additions).
 
 ## [Unreleased]
 
+## [v0.1.5] - 2026-12-25
+
 ### Fixed — accounting correctness and budgets
 
 - **Restored legacy delta budget alerts.** `--delta --cost --budget N` now
