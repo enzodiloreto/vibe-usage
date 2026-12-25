@@ -77,15 +77,24 @@ func longBenchEnabled() bool {
 	return os.Getenv("VIBE_BENCH_LONG") == "1"
 }
 
-// benchWriteTicks appends ticks to path using the v2 recorder and returns the
-// resulting file size.
+// benchHeavyEnabled gates the slowest benchmarks (large archive builds and
+// busy workloads) so the default `go test -bench .` stays fast for CI. Set
+// VIBE_BENCH_HEAVY=1 to run them.
+func benchHeavyEnabled() bool {
+	return os.Getenv("VIBE_BENCH_HEAVY") == "1"
+}
+
+// benchWriteTicks builds an archive by appending ticks with the bounded
+// recorder path (appendHistoryRecord), which keeps benchmark setup fast; the
+// resulting file is identical to what recordHistorySnapshot writes. Returns
+// the resulting file size.
 func benchWriteTicks(b *testing.B, path string, sessions []Session, ticks int, w benchWorkload) int64 {
 	b.Helper()
 	t0 := time.Date(2024, 6, 15, 0, 0, 0, 0, time.UTC)
 	current := sessions
 	for i := 0; i < ticks; i++ {
 		current = applyBenchTick(current, i, w)
-		if _, err := recordHistorySnapshot(path, "", current, t0.Add(time.Duration(i)*time.Minute)); err != nil {
+		if _, err := appendHistoryRecord(path, "", current, t0.Add(time.Duration(i)*time.Minute)); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -122,7 +131,14 @@ func benchWriteTicksV1(b *testing.B, path string, sessions []Session, ticks int,
 func BenchmarkHistoryBytes(b *testing.B) {
 	const sessionCount = 500
 	const ticks = 120 // two hours of one-minute samples
-	for _, w := range []benchWorkload{benchIdle, benchSparse, benchBusy} {
+	// The busy workload (every session changing each tick) builds the largest
+	// archives and is the slowest; gate it behind VIBE_BENCH_HEAVY so the
+	// default benchmark run stays fast for CI.
+	workloads := []benchWorkload{benchIdle, benchSparse}
+	if benchHeavyEnabled() {
+		workloads = append(workloads, benchBusy)
+	}
+	for _, w := range workloads {
 		b.Run(w.String(), func(b *testing.B) {
 			dir := b.TempDir()
 			sessions := benchSessions(sessionCount)
@@ -140,6 +156,9 @@ func BenchmarkHistoryBytes(b *testing.B) {
 // BenchmarkHistoryAppend measures the per-tick cost of the version 2 recorder
 // on a growing archive with 500 sessions.
 func BenchmarkHistoryAppend(b *testing.B) {
+	if !benchHeavyEnabled() {
+		b.Skip("set VIBE_BENCH_HEAVY=1 to run the full-read append benchmark")
+	}
 	const sessionCount = 500
 	for _, w := range []benchWorkload{benchIdle, benchSparse, benchBusy} {
 		b.Run(w.String(), func(b *testing.B) {
@@ -148,10 +167,11 @@ func BenchmarkHistoryAppend(b *testing.B) {
 			sessions := benchSessions(sessionCount)
 			t0 := time.Date(2024, 6, 15, 0, 0, 0, 0, time.UTC)
 			current := sessions
-			// Pre-fill a bounded archive so steady-state cost is visible.
+			// Pre-fill a bounded archive quickly (bounded append) so the
+			// steady-state cost of the measured path is what dominates.
 			for i := 0; i < 200; i++ {
 				current = applyBenchTick(current, i, w)
-				if _, err := recordHistorySnapshot(path, "", current, t0.Add(time.Duration(i)*time.Minute)); err != nil {
+				if _, err := appendHistoryRecord(path, "", current, t0.Add(time.Duration(i)*time.Minute)); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -171,6 +191,9 @@ func BenchmarkHistoryAppend(b *testing.B) {
 // Compare with BenchmarkHistoryAppend (recordHistorySnapshot, which also reads
 // the full timeline back for the report) to see the bounded append cost.
 func BenchmarkHistoryAppendBounded(b *testing.B) {
+	if !benchHeavyEnabled() {
+		b.Skip("set VIBE_BENCH_HEAVY=1 to run the bounded append benchmark")
+	}
 	const sessionCount = 500
 	for _, w := range []benchWorkload{benchIdle, benchSparse, benchBusy} {
 		b.Run(w.String(), func(b *testing.B) {
@@ -221,7 +244,7 @@ func BenchmarkHistoryRead(b *testing.B) {
 	dir := b.TempDir()
 	path := filepath.Join(dir, "history.jsonl")
 	sessions := benchSessions(sessionCount)
-	const ticks = 400
+	const ticks = 200
 	benchWriteTicks(b, path, sessions, ticks, benchSparse)
 	t0 := time.Date(2024, 6, 15, 0, 0, 0, 0, time.UTC)
 	windowStart := t0.Add(time.Duration(ticks-60) * time.Minute) // last hour
@@ -249,7 +272,7 @@ func BenchmarkHistoryReport(b *testing.B) {
 	dir := b.TempDir()
 	path := filepath.Join(dir, "history.jsonl")
 	sessions := benchSessions(sessionCount)
-	const ticks = 400
+	const ticks = 200
 	benchWriteTicks(b, path, sessions, ticks, benchSparse)
 	snapshots, _, err := readHistoryTimeline(path, time.Time{})
 	if err != nil {
