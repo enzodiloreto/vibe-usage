@@ -25,3 +25,27 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Replace the auto-generated notes with the curated CHANGELOG.md section
+      # for this tag. Best-effort: never fails the release, and keeps the
+      # auto-generated notes when CHANGELOG.md has no section for the tag.
+      - name: Set release notes from CHANGELOG.md
+        if: success()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          awk -v tag="$TAG" '
+            index($0, "## [" tag "]") == 1 { flag=1; next }
+            /^## \[/ && flag { exit }
+            flag { print }
+          ' CHANGELOG.md | sed '1{/^$/d}' > /tmp/notes.md
+          if [ -s /tmp/notes.md ]; then
+            printf '\n---\nFull changelog: %s/blob/%s/CHANGELOG.md\n' \
+              "${{ github.server_url }}/${{ github.repository }}" "$TAG" >> /tmp/notes.md
+            gh release edit "$TAG" --notes-file /tmp/notes.md
+            echo "Release notes set from CHANGELOG.md section for $TAG"
+          else
+            echo "No CHANGELOG.md section for $TAG; keeping auto-generated notes."
+          fi
