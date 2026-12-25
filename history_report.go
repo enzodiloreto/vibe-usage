@@ -348,6 +348,13 @@ func buildHistoryReport(
 	info.RecordedDeltas = true
 	info.EarlierUsageUnavailable = true
 	notices := []string{historyCoverageNotice(info)}
+	// Explicit coverage-gap notice when the requested period reaches back
+	// before the recorded history began, so the shortfall is stated relative to
+	// the selected window rather than left implicit.
+	if !opts.Since.IsZero() && info.StartedAt != nil && opts.Since.Before(*info.StartedAt) {
+		notices = append(notices, fmt.Sprintf("coverage gap: the selected period starts %s but recorded history begins %s; usage before %s is not included",
+			opts.Since.Local().Format("2006-01-02 15:04"), info.StartedAt.Local().Format("2006-01-02 15:04"), info.StartedAt.Local().Format("2006-01-02 15:04")))
+	}
 
 	if delta && len(snapshots) >= 2 {
 		pair := len(snapshots) - 2
