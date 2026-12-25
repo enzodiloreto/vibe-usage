@@ -21,55 +21,57 @@ import (
 var version = "dev"
 
 type cliOptions struct {
-	vibeHome        string
-	session         string
-	rootsOnly       bool
-	json            bool
-	csv             bool
-	compact         bool
-	watch           bool
-	interval        time.Duration
-	version         bool
-	top             int
-	byModel         bool
-	byProject       bool
-	byDay           bool
-	groupBy         string // derived from byModel/byProject/byDay
-	project         string
-	sinceRaw        string
-	today           bool
-	week            bool
-	since           time.Time  // resolved at parse time; kept for single-shot compatibility
-	filter          timeFilter // unresolved selection, re-resolved per report
-	delta           bool
-	statePath       string
-	history         bool
-	historyPath     string
-	cost            bool
-	pricesPath      string
-	pricesCachePath string
-	pricesSet       bool
-	refreshPrices   bool
-	configPath      string
-	budget          float64
-	includeArchived bool
-	breakdown       bool
-	strict          bool
-	completions     string
-	serve           bool
-	record          bool // managed recorder owned by the web process (implies history)
-	addr            string
-	output          string
-	authToken       string
-	clearScreen     bool
-	compactHistory  bool             // compact the history file and exit (opt-in)
-	historyRetain   string           // retention window for --history-compact, e.g. 720h
-	retainAfter     time.Time        // derived cutoff from historyRetain
-	dryRun          bool             // preview --history-compact without writing
-	intervalSet     bool             // whether --interval was explicitly provided
-	insights        bool             // opt-in expanded insights and forecasts
-	simulateModel   string           // optional --simulate-model what-if target
-	clock           func() time.Time // injectable clock; nil means time.Now
+	vibeHome         string
+	session          string
+	rootsOnly        bool
+	json             bool
+	csv              bool
+	compact          bool
+	watch            bool
+	interval         time.Duration
+	version          bool
+	top              int
+	byModel          bool
+	byProject        bool
+	byDay            bool
+	groupBy          string // derived from byModel/byProject/byDay
+	project          string
+	sinceRaw         string
+	today            bool
+	week             bool
+	since            time.Time  // resolved at parse time; kept for single-shot compatibility
+	filter           timeFilter // unresolved selection, re-resolved per report
+	delta            bool
+	statePath        string
+	history          bool
+	historyPath      string
+	cost             bool
+	pricesPath       string
+	pricesCachePath  string
+	pricesSet        bool
+	refreshPrices    bool
+	configPath       string
+	budget           float64
+	includeArchived  bool
+	breakdown        bool
+	strict           bool
+	completions      string
+	serve            bool
+	record           bool // managed recorder owned by the web process (implies history)
+	addr             string
+	output           string
+	authToken        string
+	clearScreen      bool
+	compactHistory   bool             // compact the history file and exit (opt-in)
+	historyRetain    string           // retention window for --history-compact, e.g. 720h
+	retainAfter      time.Time        // derived cutoff from historyRetain
+	dryRun           bool             // preview --history-compact/--history-migrate without writing
+	historyMigrate   bool             // migrate the history file between v1 and v2 and exit (opt-in)
+	historyMigrateTo string           // target format for --history-migrate: "v1" or "v2" (default v2)
+	intervalSet      bool             // whether --interval was explicitly provided
+	insights         bool             // opt-in expanded insights and forecasts
+	simulateModel    string           // optional --simulate-model what-if target
+	clock            func() time.Time // injectable clock; nil means time.Now
 }
 
 // defaultRecorderInterval is the managed-recorder cadence when --interval is
@@ -164,6 +166,26 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, compactHistoryString(result))
 		return 0
 	}
+	if opts.historyMigrate {
+		// Explicit, opt-in format migration. Dry run previews the change; a real
+		// run backs up the original, verifies the replacement reconstructs the
+		// same timeline, and only then atomically switches files.
+		if opts.historyPath == "" {
+			fmt.Fprintln(stderr, "vibe-usage: cannot determine a history file location; pass --history-file")
+			return 2
+		}
+		toVersion := historyVersionV2
+		if opts.historyMigrateTo == "v1" {
+			toVersion = historyVersion
+		}
+		result, err := migrateHistory(opts.historyPath, migrateOptions{DryRun: opts.dryRun, ToVersion: toVersion})
+		if err != nil {
+			fmt.Fprintln(stderr, "vibe-usage:", err)
+			return 1
+		}
+		fmt.Fprintln(stderr, migrateHistoryString(result))
+		return 0
+	}
 	if opts.serve {
 		if err := runServer(opts, stderr); err != nil {
 			fmt.Fprintln(stderr, "vibe-usage:", err)
@@ -251,7 +273,9 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.record, "record", false, "with --serve, run a managed recorder owned by the web process (implies --history)")
 	flags.BoolVar(&opts.compactHistory, "history-compact", false, "compact the history file (opt-in; rewriting discards old records only with --history-retain)")
 	flags.StringVar(&opts.historyRetain, "history-retain", "", "with --history-compact, discard records older than this duration (e.g. 720h)")
-	flags.BoolVar(&opts.dryRun, "dry-run", false, "with --history-compact, preview the cutoff and reclaimable space without writing")
+	flags.BoolVar(&opts.dryRun, "dry-run", false, "with --history-compact or --history-migrate, preview the change without writing")
+	flags.BoolVar(&opts.historyMigrate, "history-migrate", false, "migrate the history file between v1 and v2 record formats and exit (opt-in; backs up and verifies)")
+	flags.StringVar(&opts.historyMigrateTo, "history-migrate-to", "", "with --history-migrate, target format: v1 or v2 (default v2)")
 	flags.StringVar(&opts.addr, "addr", "127.0.0.1:8080", "listen address for --serve")
 	flags.StringVar(&opts.output, "output", "", "write the report to FILE instead of stdout")
 	flags.StringVar(&opts.authToken, "auth-token", "", "require HTTP basic auth (user: vibe, password: TOKEN) for --serve")
@@ -426,10 +450,22 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 			opts.interval = defaultRecorderInterval
 		}
 	}
-	// Compaction and retention are explicit, opt-in maintenance operations.
-	if (opts.historyRetain != "" || opts.dryRun) && !opts.compactHistory {
-		fmt.Fprintln(stderr, "vibe-usage: --history-retain and --dry-run require --history-compact")
+	// Compaction, retention, and migration are explicit, opt-in maintenance operations.
+	if opts.historyRetain != "" && !opts.compactHistory {
+		fmt.Fprintln(stderr, "vibe-usage: --history-retain requires --history-compact")
 		return opts, errors.New("retention flags require --history-compact")
+	}
+	if opts.dryRun && !opts.compactHistory && !opts.historyMigrate {
+		fmt.Fprintln(stderr, "vibe-usage: --dry-run requires --history-compact or --history-migrate")
+		return opts, errors.New("dry-run requires a maintenance command")
+	}
+	if opts.historyMigrateTo != "" && !opts.historyMigrate {
+		fmt.Fprintln(stderr, "vibe-usage: --history-migrate-to requires --history-migrate")
+		return opts, errors.New("migrate-to requires --history-migrate")
+	}
+	if opts.historyMigrateTo != "" && opts.historyMigrateTo != "v1" && opts.historyMigrateTo != "v2" {
+		fmt.Fprintf(stderr, "vibe-usage: invalid --history-migrate-to %q: use v1 or v2\n", opts.historyMigrateTo)
+		return opts, errors.New("invalid history-migrate-to")
 	}
 	if opts.historyRetain != "" {
 		d, err := time.ParseDuration(opts.historyRetain)
