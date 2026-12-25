@@ -5,6 +5,92 @@ All notable changes to `vibe-usage` are documented here. The format follows
 [Semantic Versioning](https://semver.org/) (pre-1.0: minor may include
 feature additions).
 
+## [Unreleased]
+
+### Fixed — accounting correctness and budgets
+
+- **Restored legacy delta budget alerts.** `--delta --cost --budget N` now
+  evaluates the budget against the measured interval when a prior state file
+  exists, instead of always reporting "unavailable". A genuine overage emits
+  the complete report and then exits 3; equality is not an overage; an
+  unchanged run reports zero without a duplicate alert. The first run (no
+  baseline) still shows lifetime counters with the budget unavailable, so no
+  false overage is produced.
+- **One explicit accounting basis.** Every report now carries a `basis`
+  (`lifetime`, `live-period`, `legacy-delta`, `recorded`, `baseline-only`) so
+  the CLI, JSON, dashboard, budget, and forecast can never disagree about the
+  population being totaled.
+- **Contradictory budget figures resolved.** A new `--budget-period
+  report|day|week|month` flag selects the budget window independently of the
+  visible chart. `report` (the default) follows the report; `day`, `week`
+  (Monday), and `month` are fixed calendar windows computed from recorded
+  history. Each budget result states its scope, window, reset, coverage, and
+  status, and the same result drives the CLI, JSON, banner, meter, and cards.
+  Partial coverage is shown as a lower bound; a lower bound above the limit is
+  a real overage, while a lower bound below it is not an unconditional
+  "within budget".
+
+### Fixed — historical data integrity
+
+- **Compaction and migration are loss-resistant.** Both now abort on any
+  source warning (malformed, oversized, or unsupported records) instead of
+  rewriting past them, and the line reader propagates non-EOF read errors
+  rather than silently truncating the scan. Errors name the record/byte offset
+  and a recovery suggestion, and the original is preserved byte-for-byte.
+- **Collision-safe, verified backups.** Compaction and migration write an
+  owner-only backup (`.pre-compact.bak` / `.pre-migrate.bak`, with numeric
+  suffixes on collision) that is read back and compared byte-for-byte before
+  replacement; an earlier recovery copy is never overwritten. Compaction also
+  verifies the retained accounting state matches the original before the
+  atomic rename.
+
+### Fixed — coverage and forecast mathematics
+
+- **DST-safe forecast fractions.** Intra-day elapsed/remaining fractions now
+  divide by the actual local day length (23/24/25 hours across Europe/Brussels
+  transitions) instead of a fixed 24 hours.
+- **Coverage-aware forecasts.** Observed idle days count as $0 in the pace
+  average; missing days are excluded; partial first/last days are ineligible.
+  Forecasts carry a deterministic **High / Moderate / Low / Unavailable**
+  quality with a reason, and stale data (beyond a 48h freshness threshold) is
+  withheld rather than projected. Early-month gaps mark month-to-date as a
+  lower bound.
+- **Filter-isolated analytics.** Forecasts and equivalent-window comparisons
+  now use the report's non-time filters, so a second project's larger usage
+  cannot skew the first project's forecast or comparison.
+
+### Added — performance
+
+- **Bounded recent reads.** `readHistoryTimeline` now seeks via the sidecar
+  index to a full-state anchor at or before the window start, so a recent
+  window reads only from that anchor forward. On a 6,000-record archive the
+  recent-window read measured ~50× faster and ~41× less memory than a full
+  read (0.55 ms / 280 KB vs 27.5 ms / 11.6 MB). A missing, stale, or
+  timestamp-mismatched index falls back to a correct full read.
+
+### Added — analytics and budget controls
+
+- **Named budget rules (config `budgets` array).** Opt-in overall, project, and
+  model limits with their own periods, validated for unique names, finite
+  positive limits, and unambiguous scope. Each rule keeps its own population
+  and period; results are additive and never summed. Exit 3 fires after output
+  when any enforceable rule is genuinely over.
+- **Root/subagent cost breakdown.** Direct root spend, direct subagent spend,
+  per-root inclusive roll-ups, and an unresolved bucket for missing parents,
+  with cycle guards. A session spanning multiple days/models contributes once.
+- **Spending anomalies.** Days whose spend exceeds a median + 3×MAD baseline of
+  prior eligible days by a material absolute amount, with the top contributing
+  project/model. Recording gaps are never flagged; partial days are deferred.
+- **Daily spending heatmap.** A server-rendered `/heatmap` calendar with a
+  cost/token switch, discrete states (unknown, partial, observed zero,
+  unpriced, quartile levels), weekday/month labels, an accessible data table,
+  and exact-day drill-down links (both bounds) that preserve other filters.
+
+### Added — CI
+
+- A Linux **race-detector** job (`go test -race -count=1 ./...`) alongside the
+  existing vet/test/build checks.
+
 ## [v0.1.4] - 2026-12-25
 
 This release completes the six-phase roadmap: trustworthy numbers, scaleable

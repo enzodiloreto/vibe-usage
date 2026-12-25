@@ -121,6 +121,7 @@ Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
 | `--prices FILE` | Explicit price table file; disables automatic downloads |
 | `--refresh-prices` | Force an immediate Mistral price update (normally automatic when the cache is missing or over 24 hours old) |
 | `--budget USD` | Exit with code 3 when the estimated cost exceeds USD (requires `--cost`) |
+| `--budget-period P` | Budget window: `report` (follow the report, default), `day` (local midnight), `week` (Monday), or `month` (first of month) |
 | `--include-archived` | Include archived sessions (excluded by default, with a warning) |
 | `--breakdown` | Print the context breakdown (system/tools/skills/conversation) after the report |
 | `--strict` | Exit non-zero on data warnings; informational history notices do not fail |
@@ -159,12 +160,26 @@ vibe-usage --delta                         # later: only the increase since last
 vibe-usage --delta --watch --interval 60s  # per-minute deltas
 ```
 
-Combine with cron for real accounting (cron mails you on the exit-3 alert):
+Combine with cron for real accounting. Cron mails you on *output*, not on the
+exit code, so handle exit code 3 explicitly to turn an overage into an alert:
 
 ```cron
-# crontab: daily report of the last 24h; exit 3 when the estimate exceeds $5
-0 23 * * *  vibe-usage --delta --cost --budget 5
+# crontab: daily report of the last 24h; alert when the estimate exceeds $5.
+# vibe-usage prints the full report, then exits 3 on a genuine overage.
+0 23 * * *  vibe-usage --delta --cost --budget 5 > /tmp/vibe-usage.log 2>&1; \
+  code=$?; \
+  if [ "$code" -eq 3 ]; then \
+    echo "vibe-usage budget exceeded (see /tmp/vibe-usage.log)" | \
+    mail -s "vibe-usage over budget" you@example.com; \
+  elif [ "$code" -ne 0 ]; then \
+    echo "vibe-usage failed with exit $code (see /tmp/vibe-usage.log)" | \
+    mail -s "vibe-usage error" you@example.com; \
+  fi
 ```
+
+Exit codes: `0` success, `1` runtime error, `2` invalid usage, `3` confirmed
+budget overage (after the report is printed). Only `3` is a budget alert; the
+first run (no baseline) and unavailable budgets never produce a false `3`.
 
 Notes:
 
@@ -256,7 +271,10 @@ vibe-usage --serve --addr 127.0.0.1:9000 --cost
 
 The dashboard is server-rendered with Go's `html/template` and hand-written
 CSS — **no JavaScript, no Node, no external dependencies**. The template and
-stylesheet are embedded in the binary via `go:embed`. It offers:
+stylesheet are embedded in the binary via `go:embed`. A `/heatmap` page renders
+a daily spending calendar (cost/token switch, discrete unknown/partial/zero/
+unpriced states, an accessible data table, and exact-day drill-down links that
+preserve filters). It offers:
 
 - summary cards (sessions, tokens, cache hit rate, context, and cost with `--cost` using automatically cached Mistral prices)
 - model labels that distinguish directly recorded models from parent-inherited subagent models
@@ -382,13 +400,27 @@ and estimates state their assumptions:
   vs the prior month), stating both windows and suppressing the percentage when
   a window is zero or not fully covered;
 - **heavy sessions** whose estimated cost dominates the selected total;
-- **cheaper-model what-ifs** for the leading models.
+- **cheaper-model what-ifs** for the leading models;
+- a **root/subagent cost breakdown** (direct root vs direct subagent spend,
+  per-root inclusive roll-ups, and an unresolved bucket for missing parents);
+- **spending anomalies** — days whose spend exceeds a median + 3×MAD baseline
+  of prior eligible days by a material absolute amount, with the top
+  contributing project/model (recording gaps are never flagged).
 
 `--simulate-model ID` reprices the entire selected usage on one model as a
 whole-report what-if (implied `--insights`). It never changes settings and only
 reports models with known prices. With `--history`, comparisons and the
 forecast use recorded deltas; without enough recorded coverage they report
 themselves unavailable rather than fabricating a number.
+
+The forecast carries a deterministic **quality** level — **High** (seven fresh,
+complete days), **Moderate** (three to six usable days), **Low** (significant
+gaps), or **Unavailable** (inadequate or stale data) — with a stated reason.
+Observed idle days count as $0 in the pace average, missing days are excluded,
+and partial first/last days are ineligible. Intra-day fractions divide by the
+actual local day length, so 23- and 25-hour daylight-saving days are handled
+correctly. Forecasts and comparisons use the report's non-time filters, so a
+project or model filter isolates them to the same population as the totals.
 
 ## Compact output
 
@@ -492,6 +524,49 @@ recorded timeline even without another period or grouping flag. Plain
 mode the watch stops when the budget is tripped. Snapshots are recorded before
 the budget check, so an over-budget interval remains in history and is not
 silently reported again as a new delta on the next run.
+
+### Budget periods
+
+`--budget-period` chooses the window the budget is measured over, independently
+of the visible chart, so a single named budget shows exactly one answer:
+
+| Choice | Window |
+| --- | --- |
+| `report` (default) | Follow the selected report usage (a valid delta interval or explicit lifetime scope) |
+| `day` | Local midnight through the report instant |
+| `week` | Current calendar week, starting Monday at local midnight |
+| `month` | First of the current month at local midnight through the report instant |
+
+Fixed calendar budgets (`day`/`week`/`month`) are computed from recorded
+history over their own window, so `--week --budget-period month` keeps the
+seven-day chart total while the budget shows month-to-date spend. Each result
+states its scope, window, reset, and coverage. A fixed calendar budget requires
+a recorded basis; without enough history it reports *unavailable* rather than
+guessing from lifetime counters. Partial coverage is shown as a lower bound: a
+lower bound above the limit is a real overage, while a lower bound below it is
+not an unconditional "within budget".
+
+### Named budget rules
+
+The config file accepts an optional `budgets` array of named rules, additive to
+the scalar `--budget` flag. Each rule keeps its own population and period, so a
+temporary dashboard filter cannot make unrelated spend disappear from a rule.
+Results are additive and never summed into a fictitious total; exit code 3
+fires after output when any enforceable rule is genuinely over.
+
+```json
+{
+  "cost": true,
+  "budgets": [
+    {"name": "All projects", "period": "month", "usd": 100},
+    {"name": "Website", "period": "week", "usd": 20, "project": "/demo/website"},
+    {"name": "Large model", "period": "day", "usd": 5, "model": "demo-large"}
+  ]
+}
+```
+
+Rules are validated for unique names, finite positive limits, known periods,
+and an unambiguous scope (`project` and `model` are mutually exclusive).
 
 ## CSV output
 
