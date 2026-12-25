@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -44,6 +46,7 @@ type webServer struct {
 	pricesAt     time.Time
 	tmpl         *template.Template
 	css          []byte
+	recorder     *recorder // managed recorder owned by this process, when --record is set
 }
 
 // card is one summary tile on the dashboard.
@@ -371,10 +374,32 @@ func runServer(opts cliOptions, stderr io.Writer) error {
 	ws.pricesAt = opts.now()
 	handler := ws.handler()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Acquire the listener before starting any recorder writes, so a failed
+	// bind (port in use) never leaves a recorder running or a partial sample.
+	listener, err := net.Listen("tcp", opts.addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", opts.addr, err)
+	}
+
+	// Start the managed recorder only after the listener is held and ownership
+	// of the history stream is confirmed, preventing duplicate writers.
+	if opts.record {
+		rec, recErr := newRecorder(opts)
+		if recErr != nil {
+			_ = listener.Close()
+			return recErr
+		}
+		ws.recorder = rec
+		rec.start()
+		defer rec.stop()
+		fmt.Fprintf(stderr, "Managed recorder sampling every %s into %s\n", opts.interval, opts.historyPath)
+	}
+
+	// Catch both Ctrl+C (SIGINT) and SIGTERM so the managed recorder stops
+	// cleanly and releases stream ownership on shutdown.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv := &http.Server{
-		Addr:              opts.addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -386,7 +411,7 @@ func runServer(opts cliOptions, stderr io.Writer) error {
 	}()
 
 	fmt.Fprintf(stderr, "Serving vibe-usage web UI on http://%s (Ctrl+C to stop)\n", opts.addr)
-	err = srv.ListenAndServe()
+	err = srv.Serve(listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -691,7 +716,7 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	data := buildIndexData(report, spec, now)
 	data.HistoryEnabled = ws.opts.history
 	data.Budget = makeBudgetBanner(report, ws.opts)
-	data.Recorder = makeRecorderBanner(ws.opts, historyInfo)
+	data.Recorder = makeRecorderBanner(ws, historyInfo)
 	trend := ws.buildTrend(report, spec, sessions, snapshots, historyInfo, now)
 	data.Trend = trend.columns
 	data.Warnings = appendUniqueWarnings(data.Warnings, trend.warnings)

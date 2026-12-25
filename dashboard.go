@@ -79,15 +79,17 @@ func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
 	}
 }
 
-// recorderBanner describes the history input without claiming to know whether
-// an external recorder process is alive.
+// recorderBanner describes the history input. A known in-process recorder
+// reports its cadence, last sample, next sample and errors; an external file
+// whose writer liveness is unknown is labeled honestly as external.
 type recorderBanner struct {
 	Class  string
 	Title  string
 	Detail string
 }
 
-func makeRecorderBanner(opts cliOptions, info HistoryInfo) *recorderBanner {
+func makeRecorderBanner(ws *webServer, info HistoryInfo) *recorderBanner {
+	opts := ws.opts
 	if !opts.history {
 		return &recorderBanner{
 			Class:  "recorder-off",
@@ -99,11 +101,44 @@ func makeRecorderBanner(opts cliOptions, info HistoryInfo) *recorderBanner {
 	if path == "" {
 		path = opts.historyPath
 	}
+
+	// A recorder owned by this web process reports its real cadence and
+	// freshness instead of guessing about an external writer.
+	if ws.recorder != nil {
+		st := ws.recorder.status()
+		if st.LastError != "" {
+			return &recorderBanner{
+				Class:  "recorder-error",
+				Title:  "Recorder: managed · error",
+				Detail: fmt.Sprintf("Last sample failed: %s. The recorder retries on the next tick (%s); fix the cause and it recovers without a restart. File: %s", st.LastError, st.Interval, path),
+			}
+		}
+		if st.SampleCount == 0 {
+			return &recorderBanner{
+				Class:  "recorder-waiting",
+				Title:  "Recorder: managed · first sample pending",
+				Detail: fmt.Sprintf("Sampling every %s; the initial baseline is being written. File: %s", st.Interval, path),
+			}
+		}
+		detail := fmt.Sprintf("Sampling every %s; %d sample(s); last sample %s", st.Interval, st.SampleCount, st.LastSample)
+		if st.NextSample != "" {
+			detail += "; next sample " + st.NextSample
+		}
+		detail += ". Browser requests never write history. File: " + path
+		return &recorderBanner{
+			Class:  "recorder-ready",
+			Title:  "Recorder: managed · recording",
+			Detail: detail,
+		}
+	}
+
+	// External writer: liveness is unknown, so label it honestly and base any
+	// staleness judgment on the recorded cadence only when it is known.
 	if info.Snapshots == 0 {
 		return &recorderBanner{
 			Class:  "recorder-waiting",
 			Title:  "Recorder: external · no snapshots",
-			Detail: fmt.Sprintf("Run vibe-usage --history or --history --watch to create the first baseline. Dashboard requests never write history. File: %s", path),
+			Detail: fmt.Sprintf("Run vibe-usage --history, --history --watch, or --serve --record to create the first baseline. Dashboard requests never write history. File: %s", path),
 		}
 	}
 	last := "unknown"
@@ -120,7 +155,7 @@ func makeRecorderBanner(opts cliOptions, info HistoryInfo) *recorderBanner {
 	return &recorderBanner{
 		Class:  "recorder-ready",
 		Title:  "Recorder: external · history available",
-		Detail: fmt.Sprintf("%d snapshots; last snapshot %s. Recording is managed by CLI/watch/cron; this dashboard is read-only. File: %s", info.Snapshots, last, path),
+		Detail: fmt.Sprintf("%d snapshots; last snapshot %s. Recording is managed by CLI/watch/cron or a separate --serve --record process; this dashboard is read-only and the external writer's liveness is unknown. File: %s", info.Snapshots, last, path),
 	}
 }
 

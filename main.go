@@ -66,8 +66,14 @@ type cliOptions struct {
 	historyRetain   string           // retention window for --history-compact, e.g. 720h
 	retainAfter     time.Time        // derived cutoff from historyRetain
 	dryRun          bool             // preview --history-compact without writing
+	intervalSet     bool             // whether --interval was explicitly provided
 	clock           func() time.Time // injectable clock; nil means time.Now
 }
+
+// defaultRecorderInterval is the managed-recorder cadence when --interval is
+// not explicitly set. It is deliberately slower than the --watch refresh so a
+// recorder never accidentally inherits a high-frequency UI poll rate.
+const defaultRecorderInterval = 60 * time.Second
 
 // now returns the current time from the injected clock, defaulting to
 // time.Now. One value is captured per report so every filter, bucket and
@@ -376,6 +382,8 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 			opts.pricesSet = true
 		case "history-file":
 			historyFileSet = true
+		case "interval":
+			opts.intervalSet = true
 		}
 	})
 	if historyFileSet {
@@ -396,6 +404,11 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	}
 	if opts.record {
 		opts.history = true // the managed recorder implies history
+		if !opts.intervalSet {
+			// Do not inherit the high-frequency --watch refresh rate for the
+			// recorder; choose a sensible default cadence when omitted.
+			opts.interval = defaultRecorderInterval
+		}
 	}
 	// Compaction and retention are explicit, opt-in maintenance operations.
 	if (opts.historyRetain != "" || opts.dryRun) && !opts.compactHistory {

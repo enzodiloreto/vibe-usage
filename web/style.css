@@ -393,6 +393,7 @@ button:active:not(:disabled) {
   border-color: var(--warning-border);
 }
 
+.recorder-error,
 .budget-over {
   background: var(--error-bg);
   border-color: var(--error-border);
