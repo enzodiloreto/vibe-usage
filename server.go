@@ -32,6 +32,25 @@ var webFS embed.FS
 
 const themeCookie = "vibe-theme"
 
+// cspHeader is the Content Security Policy sent on every response. It forbids
+// all scripting and plugins outright while preserving the same-origin
+// stylesheet and the numeric inline style attributes used for the CSS bars.
+// This is defense in depth on top of the zero-JavaScript templates: even if a
+// script were somehow injected, the browser would refuse to run it.
+const cspHeader = "default-src 'none'; script-src 'none'; object-src 'none'; " +
+	"style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+	"base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+// withCSP sets the Content Security Policy on every response, including error
+// and authentication responses, so no code path serves HTML without it.
+func withCSP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", cspHeader)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
+}
+
 type webServer struct {
 	opts          cliOptions
 	prices        PriceTable
@@ -273,7 +292,7 @@ func (ws *webServer) handler() http.Handler {
 	if ws.opts.authToken != "" {
 		handler = basicAuth(mux, ws.opts.authToken)
 	}
-	return handler
+	return withCSP(handler)
 }
 
 func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Handler, error) {
