@@ -81,21 +81,32 @@ func buildReportWithHistory(
 ) (Report, error) {
 	requested := historyEnabled && historyReportRequested(opts, delta)
 	if requested && len(snapshots) >= 2 {
-		return buildHistoryReport(vibeHome, sessions, snapshots, delta, info, warnings, opts, now)
+		report, err := buildHistoryReport(vibeHome, sessions, snapshots, delta, info, warnings, opts, now)
+		if err != nil {
+			return Report{}, err
+		}
+		report.Budget = evalBudget(report, opts, true, false)
+		return report, nil
 	}
 
 	report, err := buildReport(vibeHome, sessions, warnings, opts, now)
 	if err != nil {
 		return Report{}, err
 	}
+	fellBack := false
 	if historyEnabled {
 		info.BaselineOnly = len(snapshots) == 1
 		if requested {
 			info.EarlierUsageUnavailable = true
 			report.Notices = append(report.Notices, historyBaselineNotice(info))
+			fellBack = true
 		}
 		report.History = &info
 	}
+	// A period, grouping, delta, or history-required view that fell back to
+	// lifetime counters must not have its budget evaluated against them.
+	periodRequested := requested || !opts.Since.IsZero() || opts.GroupBy != "" || delta
+	report.Budget = evalBudget(report, opts, periodRequested, fellBack)
 	return report, nil
 }
 
@@ -409,15 +420,18 @@ func buildHistoryReport(
 	}
 
 	report := Report{
-		VibeHome:    vibeHome,
-		GeneratedAt: now.UTC(),
-		Scope:       historyScope(opts),
-		Sessions:    ordered,
-		CostEnabled: opts.Cost,
-		PriceSource: opts.PriceSource,
-		Warnings:    warnings,
-		Notices:     notices,
-		History:     &info,
+		VibeHome:        vibeHome,
+		GeneratedAt:     now.UTC(),
+		Scope:           historyScope(opts),
+		Sessions:        ordered,
+		CostEnabled:     opts.Cost,
+		PriceSource:     opts.PriceSource,
+		PriceProvenance: opts.PriceProvenance,
+		// Recorded deltas are measured period usage, not lifetime counters.
+		LifetimeBasis: false,
+		Warnings:      warnings,
+		Notices:       notices,
+		History:       &info,
 	}
 	if report.Sessions == nil {
 		report.Sessions = []Session{}

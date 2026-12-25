@@ -39,7 +39,8 @@ type cliOptions struct {
 	sinceRaw        string
 	today           bool
 	week            bool
-	since           time.Time // derived from sinceRaw/today/week
+	since           time.Time  // resolved at parse time; kept for single-shot compatibility
+	filter          timeFilter // unresolved selection, re-resolved per report
 	delta           bool
 	statePath       string
 	history         bool
@@ -56,10 +57,22 @@ type cliOptions struct {
 	strict          bool
 	completions     string
 	serve           bool
+	record          bool // managed recorder owned by the web process (implies history)
 	addr            string
 	output          string
 	authToken       string
 	clearScreen     bool
+	clock           func() time.Time // injectable clock; nil means time.Now
+}
+
+// now returns the current time from the injected clock, defaulting to
+// time.Now. One value is captured per report so every filter, bucket and
+// comparison in that report shares a single consistent "now".
+func (o cliOptions) now() time.Time {
+	if o.clock != nil {
+		return o.clock()
+	}
+	return time.Now()
 }
 
 // budgetError is returned when the estimated cost exceeds --budget; runMain
@@ -99,9 +112,14 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if opts.refreshPrices {
+		// Refresh only the managed cache, never an explicit --prices file
+		// (that combination is rejected in parseFlags). The cache write is a
+		// safe temp-file-plus-rename replacement, and a failed fetch leaves
+		// the last usable cache untouched.
 		refreshPath := opts.pricesCachePath
-		if opts.pricesSet || refreshPath == "" {
-			refreshPath = opts.pricesPath
+		if refreshPath == "" {
+			fmt.Fprintln(stderr, "vibe-usage: cannot determine the managed price cache location")
+			return 2
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		count, warnings, err := refreshMistralPrices(ctx, refreshPath, mistralPricingURL)
@@ -200,6 +218,7 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.strict, "strict", false, "exit non-zero on data warnings (informational notices do not fail)")
 	flags.StringVar(&opts.completions, "completions", "", "print a shell completion script (bash, zsh, or fish) and exit")
 	flags.BoolVar(&opts.serve, "serve", false, "serve the web UI over HTTP instead of printing a report")
+	flags.BoolVar(&opts.record, "record", false, "with --serve, run a managed recorder owned by the web process (implies --history)")
 	flags.StringVar(&opts.addr, "addr", "127.0.0.1:8080", "listen address for --serve")
 	flags.StringVar(&opts.output, "output", "", "write the report to FILE instead of stdout")
 	flags.StringVar(&opts.authToken, "auth-token", "", "require HTTP basic auth (user: vibe, password: TOKEN) for --serve")
@@ -288,20 +307,14 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		fmt.Fprintln(stderr, "vibe-usage: use only one of --since, --today, --week")
 		return opts, errors.New("conflicting time filters")
 	}
-	now := time.Now()
-	switch {
-	case opts.sinceRaw != "":
-		since, err := parseSince(opts.sinceRaw, now)
-		if err != nil {
-			fmt.Fprintln(stderr, "vibe-usage:", err)
-			return opts, err
-		}
-		opts.since = since
-	case opts.today:
-		opts.since = localMidnight(now)
-	case opts.week:
-		opts.since = now.Add(-7 * 24 * time.Hour)
+	now := opts.now()
+	filter, err := parseTimeFilter(opts.sinceRaw, opts.today, opts.week, now)
+	if err != nil {
+		fmt.Fprintln(stderr, "vibe-usage:", err)
+		return opts, err
 	}
+	opts.filter = filter
+	opts.since = filter.resolve(now)
 
 	if opts.budget < 0 {
 		fmt.Fprintln(stderr, "vibe-usage: --budget must be zero or greater")
@@ -344,6 +357,22 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	})
 	if historyFileSet {
 		opts.history = true
+	}
+	// Explicit prices must stay fully offline. Combining --prices with
+	// --refresh-prices would overwrite the user's own file with downloaded
+	// data, so reject it as a usage error before any network or file write.
+	// This covers both flag orders and config-file-derived combinations,
+	// because flags.Visit reports flags set via the config file as well.
+	if opts.pricesSet && opts.refreshPrices {
+		fmt.Fprintln(stderr, "vibe-usage: --prices cannot be combined with --refresh-prices; explicit prices stay fully offline (refresh updates only the managed cache)")
+		return opts, errors.New("conflicting price flags: --prices with --refresh-prices")
+	}
+	if opts.record && !opts.serve {
+		fmt.Fprintln(stderr, "vibe-usage: --record requires --serve (the recorder is owned by the web process)")
+		return opts, errors.New("--record requires --serve")
+	}
+	if opts.record {
+		opts.history = true // the managed recorder implies history
 	}
 	if opts.pricesPath == "" {
 		if dir, err := os.UserConfigDir(); err == nil {
@@ -412,6 +441,82 @@ func defaultVibeHome() (string, error) {
 	return filepath.Join(home, ".vibe"), nil
 }
 
+// timeFilterKind classifies a time selection by how it resolves against a
+// clock value. Relative kinds move on every report; absolute kinds stay fixed.
+type timeFilterKind int
+
+const (
+	filterNone timeFilterKind = iota
+	filterToday
+	filterWeek
+	filterDuration // --since with a Go duration, e.g. 72h (relative)
+	filterAbsolute // --since with a date or RFC3339 timestamp (fixed)
+)
+
+// timeFilter is the parsed but unresolved time selection. Storing the
+// selection rather than a computed boundary lets watch mode and the dashboard
+// re-resolve relative filters against one injected clock value per report, so
+// "today" crosses local midnight and rolling windows advance on every tick.
+type timeFilter struct {
+	kind timeFilterKind
+	dur  time.Duration // filterDuration
+	abs  time.Time     // filterAbsolute
+}
+
+// relative reports whether the filter's boundary moves with the clock.
+func (f timeFilter) relative() bool {
+	switch f.kind {
+	case filterToday, filterWeek, filterDuration:
+		return true
+	}
+	return false
+}
+
+// resolve computes the lower-bound timestamp for one report. Recorded
+// intervals are (start, end], so a boundary exactly equal to an interval end
+// belongs to the preceding period; callers compare with After/Before
+// consistently. Absolute selections ignore now and stay fixed.
+func (f timeFilter) resolve(now time.Time) time.Time {
+	switch f.kind {
+	case filterToday:
+		return localMidnight(now)
+	case filterWeek:
+		return now.Add(-7 * 24 * time.Hour)
+	case filterDuration:
+		return now.Add(-f.dur)
+	case filterAbsolute:
+		return f.abs
+	}
+	return time.Time{}
+}
+
+// parseTimeFilter builds the selection from the validated, mutually exclusive
+// flag values. now is used only to reject invalid durations; the boundary
+// itself is resolved later per report.
+func parseTimeFilter(sinceRaw string, today, week bool, now time.Time) (timeFilter, error) {
+	switch {
+	case sinceRaw != "":
+		if d, err := time.ParseDuration(sinceRaw); err == nil {
+			if d <= 0 {
+				return timeFilter{}, fmt.Errorf("invalid --since duration %q: must be positive", sinceRaw)
+			}
+			return timeFilter{kind: filterDuration, dur: d}, nil
+		}
+		if t, err := time.ParseInLocation("2006-01-02", sinceRaw, time.Local); err == nil {
+			return timeFilter{kind: filterAbsolute, abs: t}, nil
+		}
+		if t, err := time.Parse(time.RFC3339, sinceRaw); err == nil {
+			return timeFilter{kind: filterAbsolute, abs: t}, nil
+		}
+		return timeFilter{}, fmt.Errorf("invalid --since value %q: use a duration like 72h, a date like 2006-01-02, or an RFC3339 timestamp", sinceRaw)
+	case today:
+		return timeFilter{kind: filterToday}, nil
+	case week:
+		return timeFilter{kind: filterWeek}, nil
+	}
+	return timeFilter{kind: filterNone}, nil
+}
+
 // parseSince parses a --since value: a Go duration ("72h"), a date
 // ("2006-01-02", interpreted as local midnight), or an RFC3339 timestamp.
 func parseSince(value string, now time.Time) (time.Time, error) {
@@ -436,20 +541,6 @@ func localMidnight(now time.Time) time.Time {
 }
 
 func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
-	var prices PriceTable
-	priceSource := ""
-	if opts.cost {
-		var warnings []string
-		var err error
-		prices, priceSource, warnings, err = loadReportPrices(opts)
-		for _, warning := range warnings {
-			fmt.Fprintln(stderr, "warning:", warning)
-		}
-		if err != nil {
-			return err
-		}
-	}
-
 	cache := sessionCache{}
 	var prevState *deltaState
 	if opts.delta && !opts.history {
@@ -464,11 +555,36 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 	}
 
 	printReport := func() error {
-		now := time.Now()
+		// One injected clock value per report: every filter, bucket and
+		// comparison in this report shares the same "now".
+		now := opts.now()
+
+		// Prices are loaded per report through the cache-aware loader, so a
+		// long-running watch refreshes according to the cache TTL without
+		// downloading on every poll. The table is immutable within the report.
+		var prices PriceTable
+		var priceSource string
+		var priceProv *PriceProvenance
+		var priceWarnings []string
+		if opts.cost {
+			pr, err := loadReportPrices(opts, now)
+			if err != nil {
+				return err
+			}
+			prices = pr.Table
+			priceSource = pr.Source
+			priceWarnings = pr.Warnings
+			prov := pr.Provenance
+			priceProv = &prov
+		}
+
 		sessions, loadWarnings, err := loadSessionsCached(opts.vibeHome, cache)
 		if err != nil {
 			return err
 		}
+		// Pricing warnings are data-quality warnings: they propagate into the
+		// shared report (stderr, JSON, dashboard) and apply to --strict.
+		loadWarnings = append(loadWarnings, priceWarnings...)
 
 		reportSessions := sessions
 		var deltaSince *time.Time
@@ -497,12 +613,20 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			}
 		}
 
+		// Re-resolve relative time filters against this report's clock so
+		// --today crosses local midnight and rolling windows advance on every
+		// tick. Absolute dates and RFC3339 timestamps stay fixed.
+		since := opts.since
+		if opts.filter.kind != filterNone {
+			since = opts.filter.resolve(now)
+		}
+
 		reportOptions := ReportOptions{
 			Session:         opts.session,
 			RootsOnly:       opts.rootsOnly,
 			Project:         opts.project,
 			IncludeArchived: opts.includeArchived,
-			Since:           opts.since,
+			Since:           since,
 			DeltaSince:      deltaSince,
 			Top:             opts.top,
 			GroupBy:         opts.groupBy,
@@ -510,6 +634,8 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			Cost:            opts.cost,
 			Prices:          prices,
 			PriceSource:     priceSource,
+			PriceProvenance: priceProv,
+			Budget:          opts.budget,
 		}
 		if opts.history && opts.delta && len(snapshots) >= 2 {
 			since := snapshots[len(snapshots)-2].RecordedAt
@@ -520,6 +646,8 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			return err
 		}
 		report.Notices = append(report.Notices, historyNotices...)
+		report.Warnings = dedupeStrings(report.Warnings)
+		report.Notices = dedupeStrings(report.Notices)
 		if opts.strict && len(report.Warnings) > 0 {
 			return fmt.Errorf("strict mode: %d warning(s): %s", len(report.Warnings), strings.Join(report.Warnings, "; "))
 		}
@@ -560,7 +688,10 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			prevState = snapshotState(sessions, now)
 		}
 
-		if opts.budget > 0 && report.Summary.CostUSD > opts.budget {
+		// Exit 3 only for a valid over-budget report, after output is emitted.
+		// An unavailable budget (for example, a recorded-period budget with
+		// only a baseline) never produces an over-budget exit.
+		if report.Budget != nil && report.Budget.Status == "over" {
 			return &budgetError{cost: report.Summary.CostUSD, budget: opts.budget}
 		}
 		return nil
@@ -602,6 +733,11 @@ func printHuman(w io.Writer, report Report, showBreakdown bool) error {
 	if report.History != nil {
 		fmt.Fprintf(w, "History: %s\n", historySummary(report.History))
 	}
+	if report.LifetimeBasis {
+		// Live cumulative counters are never measured period spend; label them
+		// so a filtered live view is not mistaken for recorded usage.
+		fmt.Fprintf(w, "Basis: lifetime usage of sessions active during this period (cumulative counters, not recorded period spend)\n")
+	}
 	fmt.Fprintf(w, "Sessions: %d (%d root, %d subagent)\n", report.Summary.Sessions, report.Summary.RootSessions, report.Summary.ChildSessions)
 	fmt.Fprintf(w, "Input tokens: %s\n", formatInt(report.Summary.InputTokens))
 	fmt.Fprintf(w, "Output tokens: %s\n", formatInt(report.Summary.OutputTokens))
@@ -615,6 +751,9 @@ func printHuman(w io.Writer, report Report, showBreakdown bool) error {
 	}
 	if report.CostEnabled {
 		fmt.Fprintf(w, "Estimated cost: $%.2f (prices: %s)\n", report.Summary.CostUSD, report.PriceSource)
+	}
+	if report.Budget != nil {
+		printBudgetStatus(w, report.Budget)
 	}
 	fmt.Fprintln(w)
 
@@ -631,6 +770,21 @@ func printHuman(w io.Writer, report Report, showBreakdown bool) error {
 		return printBreakdown(w, report)
 	}
 	return nil
+}
+
+// printBudgetStatus writes the human-readable budget line. An unavailable
+// budget states the reason instead of implying the budget was checked.
+func printBudgetStatus(w io.Writer, b *BudgetStatus) {
+	switch b.Status {
+	case "over":
+		fmt.Fprintf(w, "Budget: OVER — estimated cost $%.2f exceeds the $%.2f budget by $%.2f (%s)\n",
+			b.Spent, b.Budget, b.Spent-b.Budget, b.Scope)
+	case "ok":
+		fmt.Fprintf(w, "Budget: within budget — $%.2f of $%.2f spent, $%.2f remaining (%s)\n",
+			b.Spent, b.Budget, b.Remaining, b.Scope)
+	default:
+		fmt.Fprintf(w, "Budget: unavailable — %s\n", b.Reason)
+	}
 }
 
 // buildScopeParts describes the report's selection for display, shared by the
@@ -780,6 +934,21 @@ func printBreakdown(w io.Writer, report Report) error {
 		fmt.Fprintf(table, "%s\t%s\t%s\n", row.name, formatInt(row.tokens), shareOf(row.tokens, total))
 	}
 	return table.Flush()
+}
+
+// dedupeStrings removes duplicate strings while preserving first-seen order,
+// so repeated warnings from loading and reporting surface once.
+func dedupeStrings(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := in[:0]
+	for _, s := range in {
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
 }
 
 // shareOf formats part as a percentage of total, or "-" when total is zero.

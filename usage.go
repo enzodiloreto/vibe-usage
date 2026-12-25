@@ -89,19 +89,100 @@ type Group struct {
 	CostUSD  float64 `json:"cost_usd,omitempty"`
 }
 
+// BudgetStatus is the machine-readable result of evaluating a configured
+// budget against a report. A recorded-period budget is never evaluated against
+// lifetime counters; in that state Status is "unavailable" with a Reason, and
+// no over-budget exit or success banner is produced.
+type BudgetStatus struct {
+	Status    string  `json:"status"`          // "ok", "over", or "unavailable"
+	Basis     string  `json:"basis,omitempty"` // "recorded" or "lifetime"
+	Scope     string  `json:"scope,omitempty"` // what the budget covers
+	Budget    float64 `json:"budget"`
+	Spent     float64 `json:"spent"`
+	Remaining float64 `json:"remaining,omitempty"`
+	Reason    string  `json:"reason,omitempty"`
+}
+
+// moneyExceeds reports whether cost exceeds budget by more than a negligible
+// epsilon, so floating-point noise cannot cause a false over-budget alert and
+// exact equality is not an overage.
+func moneyExceeds(cost, budget float64) bool {
+	return cost-budget > 1e-9
+}
+
+// evalBudget evaluates a configured budget against a finished report and
+// returns the machine-readable status. periodRequested reports whether the
+// user asked for a period, grouping, delta, or history-backed view; when such
+// a view falls back to lifetime counters the budget is "unavailable" rather
+// than falsely evaluated against lifetime totals. fellBack reports whether a
+// requested history view could not use recorded deltas (baseline only).
+func evalBudget(report Report, opts ReportOptions, periodRequested, fellBack bool) *BudgetStatus {
+	if opts.Budget <= 0 {
+		return nil
+	}
+	status := &BudgetStatus{Budget: opts.Budget, Spent: report.Summary.CostUSD}
+	if !report.CostEnabled {
+		status.Status = "unavailable"
+		status.Reason = "budget requires --cost; no cost estimate is enabled for this report"
+		return status
+	}
+	if report.History != nil && report.History.RecordedDeltas {
+		status.Basis = "recorded"
+		status.Scope = "recorded usage in the selected period"
+		if moneyExceeds(report.Summary.CostUSD, opts.Budget) {
+			status.Status = "over"
+		} else {
+			status.Status = "ok"
+			status.Remaining = opts.Budget - report.Summary.CostUSD
+		}
+		return status
+	}
+	status.Basis = "lifetime"
+	if periodRequested {
+		// A period or recorded view fell back to lifetime counters. Never
+		// evaluate a period budget against lifetime totals.
+		status.Status = "unavailable"
+		switch {
+		case fellBack && report.History != nil && report.History.BaselineOnly:
+			status.Reason = "waiting for a second snapshot; a recorded-period budget is not evaluated against lifetime counters"
+		case fellBack:
+			status.Reason = "recorded history is unavailable for this period; a period budget is not evaluated against lifetime counters"
+		default:
+			status.Reason = "this view totals lifetime counters; a period budget is not evaluated against lifetime counters"
+		}
+		return status
+	}
+	// Explicit lifetime budget: plain --cost --budget with no period filter.
+	status.Scope = "lifetime cumulative usage (no period filter)"
+	if moneyExceeds(report.Summary.CostUSD, opts.Budget) {
+		status.Status = "over"
+	} else {
+		status.Status = "ok"
+		status.Remaining = opts.Budget - report.Summary.CostUSD
+	}
+	return status
+}
+
 type Report struct {
-	VibeHome    string            `json:"vibe_home"`
-	GeneratedAt time.Time         `json:"generated_at"`
-	Scope       Scope             `json:"scope"`
-	Summary     Summary           `json:"summary"`
-	Sessions    []Session         `json:"sessions"`
-	Groups      []Group           `json:"groups,omitempty"`
-	Breakdown   *ContextBreakdown `json:"breakdown,omitempty"`
-	CostEnabled bool              `json:"cost_enabled,omitempty"`
-	PriceSource string            `json:"price_source,omitempty"`
-	Warnings    []string          `json:"warnings,omitempty"`
-	Notices     []string          `json:"notices,omitempty"`
-	History     *HistoryInfo      `json:"history,omitempty"`
+	VibeHome        string            `json:"vibe_home"`
+	GeneratedAt     time.Time         `json:"generated_at"`
+	Scope           Scope             `json:"scope"`
+	Summary         Summary           `json:"summary"`
+	Sessions        []Session         `json:"sessions"`
+	Groups          []Group           `json:"groups,omitempty"`
+	Breakdown       *ContextBreakdown `json:"breakdown,omitempty"`
+	CostEnabled     bool              `json:"cost_enabled,omitempty"`
+	PriceSource     string            `json:"price_source,omitempty"`
+	PriceProvenance *PriceProvenance  `json:"price_provenance,omitempty"`
+	Budget          *BudgetStatus     `json:"budget,omitempty"`
+	// LifetimeBasis is true when the totals are lifetime cumulative counters
+	// (optionally filtered to sessions active in a period) rather than
+	// recorded period deltas. Displayed so lifetime totals are never mistaken
+	// for measured period spend.
+	LifetimeBasis bool         `json:"lifetime_basis,omitempty"`
+	Warnings      []string     `json:"warnings,omitempty"`
+	Notices       []string     `json:"notices,omitempty"`
+	History       *HistoryInfo `json:"history,omitempty"`
 }
 
 type ReportOptions struct {
@@ -120,6 +201,8 @@ type ReportOptions struct {
 	Cost            bool
 	Prices          PriceTable
 	PriceSource     string
+	PriceProvenance *PriceProvenance
+	Budget          float64 // configured budget; <= 0 disables budget evaluation
 }
 
 // tokenUsageJSON mirrors the camelCase usage objects in listing-summary.json.
@@ -704,18 +787,9 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		selected = kept
 	}
 
-	selected = append([]Session(nil), selected...)
-	sort.Slice(selected, func(i, j int) bool {
-		if selected[i].Usage.TotalTokens == selected[j].Usage.TotalTokens {
-			return selected[i].ID < selected[j].ID
-		}
-		return selected[i].Usage.TotalTokens > selected[j].Usage.TotalTokens
-	})
-
-	if opts.Sort != "" {
-		sortSessions(selected, opts.Sort, opts.Desc)
-	}
-
+	// Compute costs before any sorting, limiting or pagination so cost-based
+	// ordering uses real values and summary totals stay untruncated. Ties break
+	// by ID for a deterministic order.
 	if opts.Cost {
 		var noModel int
 		var noModelTokens int64
@@ -742,6 +816,18 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		}
 	}
 
+	selected = append([]Session(nil), selected...)
+	sort.Slice(selected, func(i, j int) bool {
+		if selected[i].Usage.TotalTokens == selected[j].Usage.TotalTokens {
+			return selected[i].ID < selected[j].ID
+		}
+		return selected[i].Usage.TotalTokens > selected[j].Usage.TotalTokens
+	})
+
+	if opts.Sort != "" {
+		sortSessions(selected, opts.Sort, opts.Desc)
+	}
+
 	report := Report{
 		VibeHome:    vibeHome,
 		GeneratedAt: now.UTC(),
@@ -754,10 +840,14 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 			GroupBy:         opts.GroupBy,
 			IncludeArchived: opts.IncludeArchived,
 		},
-		Sessions:    selected,
-		CostEnabled: opts.Cost,
-		PriceSource: opts.PriceSource,
-		Warnings:    allWarnings,
+		Sessions:        selected,
+		CostEnabled:     opts.Cost,
+		PriceSource:     opts.PriceSource,
+		PriceProvenance: opts.PriceProvenance,
+		// buildReport always sums live cumulative counters, so the totals are
+		// a lifetime basis even when a period filter selected the sessions.
+		LifetimeBasis: true,
+		Warnings:      allWarnings,
 	}
 	if report.Sessions == nil {
 		report.Sessions = []Session{}
@@ -944,12 +1034,14 @@ func compareSessions(field string, a, b Session) int {
 	}
 }
 
-// sortSessions re-sorts by field; ties break by ID for a stable order.
+// sortSessions re-sorts by field; ties break by ID ascending for a stable,
+// deterministic order that does not flip with the sort direction (matching the
+// default total-tokens sort).
 func sortSessions(sessions []Session, field string, desc bool) {
 	sort.SliceStable(sessions, func(i, j int) bool {
 		c := compareSessions(field, sessions[i], sessions[j])
 		if c == 0 {
-			c = strings.Compare(sessions[i].ID, sessions[j].ID)
+			return sessions[i].ID < sessions[j].ID
 		}
 		if desc {
 			return c > 0
@@ -980,12 +1072,13 @@ func compareGroups(field string, a, b Group) int {
 	}
 }
 
-// sortGroups re-sorts by field; ties break by key for a stable order.
+// sortGroups re-sorts by field; ties break by key ascending for a stable,
+// deterministic order that does not flip with the sort direction.
 func sortGroups(groups []Group, field string, desc bool) {
 	sort.SliceStable(groups, func(i, j int) bool {
 		c := compareGroups(field, groups[i], groups[j])
 		if c == 0 {
-			c = strings.Compare(groups[i].Key, groups[j].Key)
+			return groups[i].Key < groups[j].Key
 		}
 		if desc {
 			return c > 0

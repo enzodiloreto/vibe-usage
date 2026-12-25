@@ -25,6 +25,35 @@ func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
 	if report.History != nil && report.History.RecordedDeltas {
 		basis = "recorded delta"
 	}
+	// Prefer the shared budget evaluation so the dashboard never implies a
+	// recorded-period budget was checked against lifetime counters. An
+	// unavailable budget shows its reason instead of a success or over banner.
+	if report.Budget != nil {
+		b := report.Budget
+		switch b.Status {
+		case "over":
+			return &budgetBanner{
+				Class:   "budget-over",
+				Role:    "alert",
+				Title:   "Over budget",
+				Message: fmt.Sprintf("%s view: estimated cost $%.2f exceeds the $%.2f budget by $%.2f.", basis, b.Spent, b.Budget, b.Spent-b.Budget),
+			}
+		case "ok":
+			return &budgetBanner{
+				Class:   "budget-ok",
+				Role:    "status",
+				Title:   "Within budget",
+				Message: fmt.Sprintf("%s view: estimated cost $%.2f of the $%.2f budget; $%.2f remaining.", basis, b.Spent, b.Budget, b.Remaining),
+			}
+		default:
+			return &budgetBanner{
+				Class:   "budget-unknown",
+				Role:    "status",
+				Title:   "Budget status unavailable",
+				Message: b.Reason,
+			}
+		}
+	}
 	if !report.CostEnabled {
 		return &budgetBanner{
 			Class:   "budget-unknown",
@@ -34,7 +63,7 @@ func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
 		}
 	}
 	cost := report.Summary.CostUSD
-	if cost > opts.budget {
+	if moneyExceeds(cost, opts.budget) {
 		return &budgetBanner{
 			Class:   "budget-over",
 			Role:    "alert",

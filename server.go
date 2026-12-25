@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -30,11 +31,19 @@ var webFS embed.FS
 const themeCookie = "vibe-theme"
 
 type webServer struct {
-	opts        cliOptions
-	prices      PriceTable
-	priceSource string
-	tmpl        *template.Template
-	css         []byte
+	opts          cliOptions
+	prices        PriceTable
+	priceSource   string
+	priceProv     *PriceProvenance
+	priceWarnings []string
+	// reloadPrices enables per-request, cache-aware price refresh for
+	// long-running servers. It is off for handlers built with injected prices
+	// (tests) so they never touch the network or disk for prices.
+	reloadPrices bool
+	priceMu      sync.Mutex
+	pricesAt     time.Time
+	tmpl         *template.Template
+	css          []byte
 }
 
 // card is one summary tile on the dashboard.
@@ -233,7 +242,10 @@ type requestSpec struct {
 	page     int
 }
 
-func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Handler, error) {
+// newWebServer builds the web server with injected prices. Callers that need
+// to configure the server further (runServer) use this directly; tests use
+// newHandler for a ready-to-serve handler with fixed prices.
+func newWebServer(opts cliOptions, prices PriceTable, priceSource string) (*webServer, error) {
 	tmpl, err := template.ParseFS(webFS, "web/layout.html", "web/index.html", "web/session.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse web templates: %w", err)
@@ -242,7 +254,12 @@ func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Ha
 	if err != nil {
 		return nil, fmt.Errorf("read embedded stylesheet: %w", err)
 	}
-	ws := &webServer{opts: opts, prices: prices, priceSource: priceSource, tmpl: tmpl, css: css}
+	return &webServer{opts: opts, prices: prices, priceSource: priceSource, tmpl: tmpl, css: css}, nil
+}
+
+// handler routes the web UI. Browser GETs and exports are always read-only:
+// they never record samples or trigger destructive maintenance.
+func (ws *webServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", ws.handleIndex)
 	mux.HandleFunc("GET /session/{id}", ws.handleSession)
@@ -250,10 +267,57 @@ func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Ha
 	mux.HandleFunc("POST /theme", ws.handleTheme)
 	mux.HandleFunc("GET /static/style.css", ws.handleCSS)
 	var handler http.Handler = mux
-	if opts.authToken != "" {
-		handler = basicAuth(mux, opts.authToken)
+	if ws.opts.authToken != "" {
+		handler = basicAuth(mux, ws.opts.authToken)
 	}
-	return handler, nil
+	return handler
+}
+
+func newHandler(opts cliOptions, prices PriceTable, priceSource string) (http.Handler, error) {
+	ws, err := newWebServer(opts, prices, priceSource)
+	if err != nil {
+		return nil, err
+	}
+	return ws.handler(), nil
+}
+
+// pricesForReport returns the price table for one request. When reloadPrices
+// is enabled (the production server), the cache-aware loader runs so prices
+// refresh according to the cache TTL without downloading on every poll; a
+// failed refresh keeps the last usable table and surfaces a warning. When
+// reloadPrices is off (tests with injected prices) the table is returned
+// unchanged and never touches the network or disk.
+func (ws *webServer) pricesForReport(now time.Time) (PriceTable, string, *PriceProvenance, []string) {
+	if !ws.reloadPrices || !ws.opts.cost {
+		return ws.prices, ws.priceSource, ws.priceProv, ws.priceWarnings
+	}
+	ws.priceMu.Lock()
+	defer ws.priceMu.Unlock()
+	pr, err := loadReportPrices(ws.opts, now)
+	if err != nil {
+		warn := append([]string(nil), ws.priceWarnings...)
+		warn = append(warn, fmt.Sprintf("could not refresh prices: %v; using last usable prices", err))
+		return ws.prices, ws.priceSource, ws.priceProv, warn
+	}
+	ws.prices = pr.Table
+	ws.priceSource = pr.Source
+	ws.priceWarnings = pr.Warnings
+	prov := pr.Provenance
+	ws.priceProv = &prov
+	return ws.prices, ws.priceSource, ws.priceProv, ws.priceWarnings
+}
+
+// prepareOptions loads prices for this request and finalizes the report
+// options, returning the pricing warnings to merge into the report.
+func (ws *webServer) prepareOptions(spec *requestSpec, now time.Time) []string {
+	prices, source, prov, warnings := ws.pricesForReport(now)
+	spec.options.Prices = prices
+	spec.options.PriceSource = source
+	spec.options.PriceProvenance = prov
+	spec.options.Budget = ws.opts.budget
+	spec.options.Cost = ws.opts.cost
+	spec.options.HistoryRequired = ws.opts.budget > 0
+	return warnings
 }
 
 // basicAuth wraps next with HTTP basic authentication. The username is always
@@ -275,25 +339,37 @@ func basicAuth(next http.Handler, token string) http.Handler {
 
 // runServer serves the web UI until interrupted. Report-output flags are
 // ignored; history flags select historical views, while CLI/watch processes
-// remain responsible for recording snapshots.
+// remain responsible for recording snapshots unless --record is set.
 func runServer(opts cliOptions, stderr io.Writer) error {
 	var prices PriceTable
 	priceSource := ""
+	var priceProv *PriceProvenance
+	var priceWarnings []string
 	if opts.cost {
-		var warnings []string
-		var err error
-		prices, priceSource, warnings, err = loadReportPrices(opts)
-		for _, warning := range warnings {
+		pr, err := loadReportPrices(opts, opts.now())
+		for _, warning := range pr.Warnings {
 			fmt.Fprintln(stderr, "warning:", warning)
 		}
 		if err != nil {
 			return err
 		}
+		prices = pr.Table
+		priceSource = pr.Source
+		priceWarnings = pr.Warnings
+		prov := pr.Provenance
+		priceProv = &prov
 	}
-	handler, err := newHandler(opts, prices, priceSource)
+	ws, err := newWebServer(opts, prices, priceSource)
 	if err != nil {
 		return err
 	}
+	// Enable cache-aware per-request price refresh and seed provenance and
+	// warnings so the dashboard reflects pricing data quality.
+	ws.reloadPrices = opts.cost
+	ws.priceProv = priceProv
+	ws.priceWarnings = priceWarnings
+	ws.pricesAt = opts.now()
+	handler := ws.handler()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -414,8 +490,9 @@ func cloneValues(v url.Values) url.Values {
 
 // parseRequest converts query parameters into filters and report options.
 // Invalid existing filters fall back to defaults; invalid custom periods and
-// unsupported delta requests return an error for the handler to render.
-func (ws *webServer) parseRequest(r *http.Request) requestSpec {
+// unsupported delta requests return an error for the handler to render. now is
+// the handler's single injected clock value, shared with the report build.
+func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 	q := r.URL.Query()
 	spec := requestSpec{rawQuery: r.URL.RawQuery, query: q}
 	filters := filterValues{
@@ -470,7 +547,9 @@ func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 	}
 	spec.filters = filters
 
-	now := time.Now()
+	// Resolve the period against the handler's injected clock so relative
+	// periods (today, week, durations) advance on every request while absolute
+	// dates and RFC3339 timestamps stay fixed.
 	var since time.Time
 	switch filters.Period {
 	case "today":
@@ -510,6 +589,9 @@ func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 	spec.dir = dir
 	spec.pageSize = pageSize
 	spec.page = page
+	// Prices, price provenance, cost and budget are finalized per request by
+	// prepareOptions so a long-running server refreshes prices according to
+	// the cache policy and surfaces pricing warnings in each report.
 	spec.options = ReportOptions{
 		Session:         filters.Session,
 		RootsOnly:       filters.Roots,
@@ -518,12 +600,8 @@ func (ws *webServer) parseRequest(r *http.Request) requestSpec {
 		IncludeArchived: filters.Archived,
 		Since:           since,
 		GroupBy:         filters.Group,
-		HistoryRequired: ws.opts.budget > 0,
 		Sort:            sortField,
 		Desc:            dir == "desc",
-		Cost:            ws.opts.cost,
-		Prices:          ws.prices,
-		PriceSource:     ws.priceSource,
 	}
 	return spec
 }
@@ -571,8 +649,8 @@ func appendUniqueWarnings(groups ...[]string) []string {
 }
 
 func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
-	spec := ws.parseRequest(r)
-	now := time.Now()
+	now := ws.opts.now()
+	spec := ws.parseRequest(r, now)
 	theme := ws.theme(r)
 	base := indexData{
 		Title:          "vibe-usage",
@@ -594,18 +672,22 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	priceWarnings := ws.prepareOptions(&spec, now)
 	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport()
 	if err != nil {
 		base.Error = err.Error()
 		ws.render(w, http.StatusInternalServerError, "index.html", base)
 		return
 	}
+	loadWarnings = append(loadWarnings, priceWarnings...)
 	report, err := buildReportWithHistory(ws.opts.vibeHome, sessions, snapshots, ws.opts.history, spec.filters.Delta, historyInfo, loadWarnings, spec.options, now)
 	if err != nil {
 		base.Error = err.Error()
 		ws.render(w, http.StatusBadRequest, "index.html", base)
 		return
 	}
+	report.Warnings = dedupeStrings(report.Warnings)
+	report.Notices = dedupeStrings(report.Notices)
 	data := buildIndexData(report, spec, now)
 	data.HistoryEnabled = ws.opts.history
 	data.Budget = makeBudgetBanner(report, ws.opts)
@@ -631,23 +713,26 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 // handleExport downloads the current filtered report as CSV or JSON. Exports
 // always cover the full filtered set, ignoring any row limit.
 func (ws *webServer) handleExport(w http.ResponseWriter, r *http.Request) {
-	spec := ws.parseRequest(r)
-	now := time.Now()
+	now := ws.opts.now()
+	spec := ws.parseRequest(r, now)
 	if spec.err != nil {
 		http.Error(w, spec.err.Error(), http.StatusBadRequest)
 		return
 	}
 
+	priceWarnings := ws.prepareOptions(&spec, now)
 	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	loadWarnings = append(loadWarnings, priceWarnings...)
 	report, err := buildReportWithHistory(ws.opts.vibeHome, sessions, snapshots, ws.opts.history, spec.filters.Delta, historyInfo, loadWarnings, spec.options, now)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	report.Warnings = dedupeStrings(report.Warnings)
 
 	switch r.URL.Query().Get("format") {
 	case "", "csv":
@@ -666,8 +751,9 @@ func (ws *webServer) handleExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
+	now := ws.opts.now()
 	id := r.PathValue("id")
-	spec := ws.parseRequest(r)
+	spec := ws.parseRequest(r, now)
 	theme := ws.theme(r)
 	data := sessionData{
 		Title:     "Session " + id + " · vibe-usage",
@@ -683,6 +769,7 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 		ws.render(w, http.StatusBadRequest, "session.html", data)
 		return
 	}
+	priceWarnings := ws.prepareOptions(&spec, now)
 
 	historical := ws.opts.history && historyReportRequested(spec.options, spec.filters.Delta)
 	if !historical {
@@ -692,7 +779,7 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 			ws.render(w, http.StatusInternalServerError, "session.html", data)
 			return
 		}
-		data, status := ws.liveSessionData(data, id, sessions, r)
+		data, status := ws.liveSessionData(data, id, sessions, r, spec.options.Prices, spec.options.PriceSource, spec.options.Cost)
 		ws.render(w, status, "session.html", data)
 		return
 	}
@@ -712,7 +799,8 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 		ws.render(w, http.StatusInternalServerError, "session.html", data)
 		return
 	}
-	report, err := buildReportWithHistory(ws.opts.vibeHome, sessions, snapshots, ws.opts.history, spec.filters.Delta, historyInfo, loadWarnings, spec.options, time.Now())
+	loadWarnings = append(loadWarnings, priceWarnings...)
+	report, err := buildReportWithHistory(ws.opts.vibeHome, sessions, snapshots, ws.opts.history, spec.filters.Delta, historyInfo, loadWarnings, spec.options, now)
 	if err != nil {
 		data.Error = err.Error()
 		status := http.StatusBadRequest
@@ -722,20 +810,21 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 		ws.render(w, status, "session.html", data)
 		return
 	}
+	report.Warnings = dedupeStrings(report.Warnings)
 	report.Scope.GroupBy = originalGroupBy
 	if report.History != nil && report.History.RecordedDeltas {
 		var fallback Session
 		if matches := matchingSessions(sessions, id); len(matches) == 1 {
 			fallback = matches[0]
 		}
-		data = buildHistoricalSessionData(report, fallback, r, theme, ws.prices)
+		data = buildHistoricalSessionData(report, fallback, r, theme, spec.options.Prices)
 		ws.render(w, http.StatusOK, "session.html", data)
 		return
 	}
 
 	// A baseline-only history cannot provide a historical detail view. Keep
 	// the live page, but make the fallback and its coverage notice explicit.
-	data, status := ws.liveSessionData(data, id, sessions, r)
+	data, status := ws.liveSessionData(data, id, sessions, r, spec.options.Prices, spec.options.PriceSource, spec.options.Cost)
 	if status != http.StatusOK {
 		ws.render(w, status, "session.html", data)
 		return
@@ -745,8 +834,9 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 }
 
 // liveSessionData preserves the original session-detail behavior for ordinary
-// dashboard views and for an explicitly labeled baseline fallback.
-func (ws *webServer) liveSessionData(data sessionData, id string, sessions []Session, r *http.Request) (sessionData, int) {
+// dashboard views and for an explicitly labeled baseline fallback. Prices are
+// the per-request resolved table so cost estimates match the report.
+func (ws *webServer) liveSessionData(data sessionData, id string, sessions []Session, r *http.Request, prices PriceTable, priceSource string, costEnabled bool) (sessionData, int) {
 	matches := matchingSessions(sessions, id)
 	switch {
 	case len(matches) == 0:
@@ -759,10 +849,10 @@ func (ws *webServer) liveSessionData(data sessionData, id string, sessions []Ses
 
 	s := matches[0]
 	var costUSD float64
-	if ws.opts.cost {
-		costUSD = costFor(s.Usage, ws.prices.priceFor(s.Model))
+	if costEnabled {
+		costUSD = costFor(s.Usage, prices.priceFor(s.Model))
 	}
-	return buildSessionData(s, sessions, ws.opts.cost, costUSD, ws.priceSource, ws.prices, r, data.Theme), http.StatusOK
+	return buildSessionData(s, sessions, costEnabled, costUSD, priceSource, prices, r, data.Theme), http.StatusOK
 }
 
 func (ws *webServer) render(w http.ResponseWriter, status int, name string, data any) {

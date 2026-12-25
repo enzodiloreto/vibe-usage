@@ -15,16 +15,77 @@ import (
 // prices. A fresh cache is used without network access.
 const mistralPriceCacheTTL = 24 * time.Hour
 
+// PriceProvenance describes where the rates behind a cost estimate came from,
+// so custom, cached, inferred, missing and illustrative rates stay visible
+// instead of being presented as authoritative.
+type PriceProvenance struct {
+	Source       string     `json:"source"`
+	CustomFiles  []string   `json:"custom_files,omitempty"`
+	CacheFile    string     `json:"cache_file,omitempty"`
+	Illustrative bool       `json:"illustrative,omitempty"` // built-in example rates in effect
+	Stale        bool       `json:"stale,omitempty"`        // a source exceeded the stale threshold
+	RefreshedAt  *time.Time `json:"refreshed_at,omitempty"`
+}
+
+// priceReport bundles a price table with its source description, warnings and
+// provenance for one report. The table is immutable within the report.
+type priceReport struct {
+	Table      PriceTable
+	Source     string
+	Warnings   []string
+	Provenance PriceProvenance
+}
+
 // loadReportPrices loads explicit prices when requested. Otherwise it maintains
 // a Mistral cache and overlays the optional custom prices file field-by-field.
-func loadReportPrices(opts cliOptions) (PriceTable, string, []string, error) {
+// now is the single injected clock value for the report; the managed cache is
+// refreshed only when it exceeds the cache TTL, never on every poll.
+func loadReportPrices(opts cliOptions, now time.Time) (priceReport, error) {
 	if opts.pricesSet || opts.pricesCachePath == "" {
-		return loadPrices(opts.pricesPath, opts.pricesSet)
+		table, source, warnings, err := loadPrices(opts.pricesPath, opts.pricesSet)
+		prov := PriceProvenance{Source: source, Illustrative: source == builtInPriceSource}
+		if opts.pricesSet && opts.pricesPath != "" {
+			prov.CustomFiles = []string{opts.pricesPath}
+			prov.Illustrative = false
+		}
+		for _, w := range warnings {
+			if strings.Contains(w, "last modified") {
+				prov.Stale = true
+			}
+		}
+		return priceReport{Table: table, Source: source, Warnings: warnings, Provenance: prov}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	client := &http.Client{Timeout: 20 * time.Second}
-	return loadAutomaticPricesWithClient(ctx, client, opts.pricesCachePath, opts.pricesPath, mistralPricingURL, time.Now())
+	table, source, warnings, err := loadAutomaticPricesWithClient(ctx, client, opts.pricesCachePath, opts.pricesPath, mistralPricingURL, now)
+	prov := PriceProvenance{Source: source}
+	if source == builtInPriceSource {
+		prov.Illustrative = true
+	}
+	for _, w := range warnings {
+		if strings.Contains(w, "last modified") || strings.Contains(w, "could not refresh") {
+			prov.Stale = true
+		}
+	}
+	// Attribute the source paths to cache vs custom for provenance display.
+	for _, part := range strings.Split(source, " + ") {
+		switch part {
+		case opts.pricesCachePath:
+			prov.CacheFile = part
+		case builtInPriceSource:
+			// already flagged illustrative
+		default:
+			if part != "" {
+				prov.CustomFiles = append(prov.CustomFiles, part)
+			}
+		}
+	}
+	if info, statErr := os.Stat(opts.pricesCachePath); statErr == nil && source != builtInPriceSource {
+		mt := info.ModTime()
+		prov.RefreshedAt = &mt
+	}
+	return priceReport{Table: table, Source: source, Warnings: warnings, Provenance: prov}, err
 }
 
 func loadAutomaticPricesWithClient(ctx context.Context, client *http.Client, cachePath, customPath, pricingURL string, now time.Time) (PriceTable, string, []string, error) {
