@@ -67,6 +67,7 @@ type cliOptions struct {
 	retainAfter     time.Time        // derived cutoff from historyRetain
 	dryRun          bool             // preview --history-compact without writing
 	intervalSet     bool             // whether --interval was explicitly provided
+	insights        bool             // opt-in expanded insights and forecasts
 	clock           func() time.Time // injectable clock; nil means time.Now
 }
 
@@ -242,6 +243,7 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.includeArchived, "include-archived", false, "include archived sessions (excluded by default)")
 	flags.BoolVar(&opts.breakdown, "breakdown", false, "print the context breakdown (system/tools/skills/conversation) after the report")
 	flags.BoolVar(&opts.strict, "strict", false, "exit non-zero on data warnings (informational notices do not fail)")
+	flags.BoolVar(&opts.insights, "insights", false, "append derived insights (cache savings, rankings, forecast) to the report; requires --cost")
 	flags.StringVar(&opts.completions, "completions", "", "print a shell completion script (bash, zsh, or fish) and exit")
 	flags.BoolVar(&opts.serve, "serve", false, "serve the web UI over HTTP instead of printing a report")
 	flags.BoolVar(&opts.record, "record", false, "with --serve, run a managed recorder owned by the web process (implies --history)")
@@ -352,6 +354,10 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	if opts.budget > 0 && !opts.cost {
 		fmt.Fprintln(stderr, "vibe-usage: --budget requires --cost")
 		return opts, errors.New("budget without cost")
+	}
+	if opts.insights && !opts.cost {
+		fmt.Fprintln(stderr, "vibe-usage: --insights requires --cost")
+		return opts, errors.New("insights without cost")
 	}
 
 	if opts.completions != "" {
@@ -697,6 +703,19 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 		report.Notices = append(report.Notices, historyNotices...)
 		report.Warnings = dedupeStrings(report.Warnings)
 		report.Notices = dedupeStrings(report.Notices)
+		// Opt-in expanded insights: derived locally from the report and the
+		// recorded timeline, never from an external service.
+		if opts.insights && opts.cost {
+			var daily []dailySpend
+			if opts.history && len(snapshots) >= 2 {
+				daily = dailyCostBuckets(snapshots, prices, now)
+			}
+			var dataAge time.Duration
+			if historyInfo.LatestAt != nil {
+				dataAge = now.Sub(*historyInfo.LatestAt)
+			}
+			report.Insights = buildInsights(report, daily, now, prices, priceSource, dataAge)
+		}
 		if opts.strict && len(report.Warnings) > 0 {
 			return fmt.Errorf("strict mode: %d warning(s): %s", len(report.Warnings), strings.Join(report.Warnings, "; "))
 		}
@@ -816,7 +835,47 @@ func printHuman(w io.Writer, report Report, showBreakdown bool) error {
 		return err
 	}
 	if showBreakdown {
-		return printBreakdown(w, report)
+		if err := printBreakdown(w, report); err != nil {
+			return err
+		}
+	}
+	if report.Insights != nil {
+		return printInsights(w, report.Insights)
+	}
+	return nil
+}
+
+// printInsights writes the opt-in expanded insights section. Estimates state
+// their assumptions and unavailable forecasts state their reason.
+func printInsights(w io.Writer, ins *Insights) error {
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Insights:")
+	if ins.CacheHitRateOK {
+		fmt.Fprintf(w, "  Cache hit rate: %.1f%%\n", ins.CacheHitRate*100)
+	}
+	if ins.CacheSavingsNote != "" {
+		fmt.Fprintf(w, "  Estimated cache savings: $%.2f (%s)\n", ins.CacheSavingsUSD, ins.CacheSavingsNote)
+	}
+	if len(ins.TopModels) > 0 {
+		fmt.Fprintln(w, "  Top models by estimated cost:")
+		for i, m := range ins.TopModels {
+			if i >= 5 {
+				break
+			}
+			inferred := ""
+			if m.Inferred {
+				inferred = " (inferred)"
+			}
+			fmt.Fprintf(w, "    %s: $%.2f (%.1f%% of cost)%s\n", m.Key, m.CostUSD, m.CostShare*100, inferred)
+		}
+	}
+	if ins.Forecast != nil {
+		if ins.Forecast.Status == "ok" {
+			fmt.Fprintf(w, "  Forecast: projected month $%.2f (MTD $%.2f, avg $%.2f/day over %d days; %s)\n",
+				ins.Forecast.ProjectedMonthUSD, ins.Forecast.MonthToDateUSD, ins.Forecast.AvgDailyUSD, ins.Forecast.EligibleDays, ins.Forecast.Method)
+		} else {
+			fmt.Fprintf(w, "  Forecast: unavailable — %s\n", ins.Forecast.Reason)
+		}
 	}
 	return nil
 }

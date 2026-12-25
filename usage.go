@@ -175,6 +175,7 @@ type Report struct {
 	PriceSource     string            `json:"price_source,omitempty"`
 	PriceProvenance *PriceProvenance  `json:"price_provenance,omitempty"`
 	Budget          *BudgetStatus     `json:"budget,omitempty"`
+	Insights        *Insights         `json:"insights,omitempty"` // opt-in via --insights
 	// LifetimeBasis is true when the totals are lifetime cumulative counters
 	// (optionally filtered to sessions active in a period) rather than
 	// recorded period deltas. Displayed so lifetime totals are never mistaken
