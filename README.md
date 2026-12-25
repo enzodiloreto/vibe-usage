@@ -4,10 +4,11 @@
 reports usage per session — or aggregated by model, project, or day — with
 optional cost estimation, delta tracking, recorded history, and budget alerts.
 
-![vibe-usage recorded-history dashboard with a period comparison, insights panel, forecast, recorder status, and budget status, light theme](docs/dashboard-light.png)
+![vibe-usage recorded-history dashboard with a period comparison, forecast, anomaly and root/subagent cost panels, and budget status, light theme](docs/dashboard-light.png)
 
-_The screenshots use a synthetic demo workspace with two weeks of daily recorded
-snapshots, two models, and a subagent session._
+_The screenshots use a synthetic demo workspace with six weeks of daily recorded
+snapshots, four models, a root session with subagent children, and one deliberate
+spending spike._
 
 ## Quickstart
 
@@ -274,7 +275,11 @@ CSS — **no JavaScript, no Node, no external dependencies**. The template and
 stylesheet are embedded in the binary via `go:embed`. A `/heatmap` page renders
 a daily spending calendar (cost/token switch, discrete unknown/partial/zero/
 unpriced states, an accessible data table, and exact-day drill-down links that
-preserve filters). It offers:
+preserve filters).
+
+![vibe-usage daily spending heatmap with a cost/token switch, Monday-first month grids, a discrete legend, and exact-day drill-down links](docs/heatmap.png)
+
+The dashboard offers:
 
 - summary cards (sessions, tokens, cache hit rate, context, and cost with `--cost` using automatically cached Mistral prices)
 - model labels that distinguish directly recorded models from parent-inherited subagent models
@@ -360,7 +365,7 @@ the clearly labeled live fallback.
 
 Dark theme, with the same period comparison, insights panel, and status banners:
 
-![vibe-usage recorded-history dashboard with a period comparison, insights panel, recorder status, and budget status, dark theme](docs/dashboard-dark.png)
+![vibe-usage recorded-history dashboard with a period comparison, forecast, anomaly and root/subagent cost panels, and budget status, dark theme](docs/dashboard-dark.png)
 
 Historical session detail, showing recorded usage cards and per-day interval
 rows for the selected period:
