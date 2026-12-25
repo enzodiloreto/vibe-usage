@@ -207,6 +207,19 @@ func (d indexData) SortIndicator(field string) string {
 	return "▼"
 }
 
+// AriaSort returns the aria-sort value for a column header so assistive
+// technology announces the active sort direction without relying on the visual
+// arrow alone.
+func (d indexData) AriaSort(field string) string {
+	if d.Sort != field {
+		return "none"
+	}
+	if d.Dir == "asc" {
+		return "ascending"
+	}
+	return "descending"
+}
+
 // ExportURL builds an export URL carrying the current filters.
 func (d indexData) ExportURL(format string) string {
 	q := cloneValues(d.Query)

@@ -9,12 +9,18 @@ import (
 
 // budgetBanner is a server-rendered status message for the configured CLI
 // budget. HTTP has no equivalent of the CLI's budget exit code, so the dashboard
-// reports the state instead of terminating the server.
+// reports the state instead of terminating the server. A native <meter> gives
+// an accessible visual fill (capped at the limit) alongside the exact text, so
+// an overage is never conveyed by color or fill alone.
 type budgetBanner struct {
-	Class   string
-	Role    string
-	Title   string
-	Message string
+	Class      string
+	Role       string
+	Title      string
+	Message    string
+	ShowMeter  bool
+	MeterValue string // observed spend, formatted for the meter value attribute
+	MeterMax   string // configured limit, formatted for the meter max attribute
+	MeterText  string // exact text alternative inside the meter
 }
 
 func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
@@ -25,6 +31,20 @@ func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
 	if report.History != nil && report.History.RecordedDeltas {
 		basis = "recorded delta"
 	}
+	// meter builds a banner with a native meter whose fill is capped at the
+	// limit; the exact text alternative always states spend, limit and overage.
+	meter := func(class, role, title, message string, spent, limit float64) *budgetBanner {
+		return &budgetBanner{
+			Class:      class,
+			Role:       role,
+			Title:      title,
+			Message:    message,
+			ShowMeter:  true,
+			MeterValue: fmt.Sprintf("%.2f", spent),
+			MeterMax:   fmt.Sprintf("%.2f", limit),
+			MeterText:  fmt.Sprintf("$%.2f of $%.2f", spent, limit),
+		}
+	}
 	// Prefer the shared budget evaluation so the dashboard never implies a
 	// recorded-period budget was checked against lifetime counters. An
 	// unavailable budget shows its reason instead of a success or over banner.
@@ -32,19 +52,13 @@ func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
 		b := report.Budget
 		switch b.Status {
 		case "over":
-			return &budgetBanner{
-				Class:   "budget-over",
-				Role:    "alert",
-				Title:   "Over budget",
-				Message: fmt.Sprintf("%s view: estimated cost $%.2f exceeds the $%.2f budget by $%.2f.", basis, b.Spent, b.Budget, b.Spent-b.Budget),
-			}
+			return meter("budget-over", "alert", "Over budget",
+				fmt.Sprintf("%s view: estimated cost $%.2f exceeds the $%.2f budget by $%.2f.", basis, b.Spent, b.Budget, b.Spent-b.Budget),
+				b.Spent, b.Budget)
 		case "ok":
-			return &budgetBanner{
-				Class:   "budget-ok",
-				Role:    "status",
-				Title:   "Within budget",
-				Message: fmt.Sprintf("%s view: estimated cost $%.2f of the $%.2f budget; $%.2f remaining.", basis, b.Spent, b.Budget, b.Remaining),
-			}
+			return meter("budget-ok", "status", "Within budget",
+				fmt.Sprintf("%s view: estimated cost $%.2f of the $%.2f budget; $%.2f remaining.", basis, b.Spent, b.Budget, b.Remaining),
+				b.Spent, b.Budget)
 		default:
 			return &budgetBanner{
 				Class:   "budget-unknown",
@@ -64,19 +78,13 @@ func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
 	}
 	cost := report.Summary.CostUSD
 	if moneyExceeds(cost, opts.budget) {
-		return &budgetBanner{
-			Class:   "budget-over",
-			Role:    "alert",
-			Title:   "Over budget",
-			Message: fmt.Sprintf("%s view: estimated cost $%.2f exceeds the $%.2f budget by $%.2f.", basis, cost, opts.budget, cost-opts.budget),
-		}
+		return meter("budget-over", "alert", "Over budget",
+			fmt.Sprintf("%s view: estimated cost $%.2f exceeds the $%.2f budget by $%.2f.", basis, cost, opts.budget, cost-opts.budget),
+			cost, opts.budget)
 	}
-	return &budgetBanner{
-		Class:   "budget-ok",
-		Role:    "status",
-		Title:   "Within budget",
-		Message: fmt.Sprintf("%s view: estimated cost $%.2f of the $%.2f budget; $%.2f remaining.", basis, cost, opts.budget, opts.budget-cost),
-	}
+	return meter("budget-ok", "status", "Within budget",
+		fmt.Sprintf("%s view: estimated cost $%.2f of the $%.2f budget; $%.2f remaining.", basis, cost, opts.budget, opts.budget-cost),
+		cost, opts.budget)
 }
 
 // recorderBanner describes the history input. A known in-process recorder

@@ -84,6 +84,9 @@
       {{if .Budget}}
       <section class="budget {{.Budget.Class}}" role="{{.Budget.Role}}" aria-label="Budget status">
         <strong>{{.Budget.Title}}</strong>
+        {{if .Budget.ShowMeter}}
+        <meter class="budget-meter" value="{{.Budget.MeterValue}}" max="{{.Budget.MeterMax}}" aria-label="Budget usage: {{.Budget.MeterText}}">{{.Budget.MeterText}}</meter>
+        {{end}}
         <p>{{.Budget.Message}}</p>
       </section>
       {{end}}
@@ -124,13 +127,13 @@
           <table>
             <thead>
               <tr>
-                <th scope="col"><a class="sort" href="{{.SortURL "key"}}">{{.GroupLabel}}<span class="sort-ind">{{.SortIndicator "key"}}</span></a></th>
-                <th scope="col" class="num col-sessions"><a class="sort" href="{{.SortURL "sessions"}}">Sessions<span class="sort-ind">{{.SortIndicator "sessions"}}</span></a></th>
-                <th scope="col" class="num col-input"><a class="sort" href="{{.SortURL "input"}}">Input<span class="sort-ind">{{.SortIndicator "input"}}</span></a></th>
-                <th scope="col" class="num col-output"><a class="sort" href="{{.SortURL "output"}}">Output<span class="sort-ind">{{.SortIndicator "output"}}</span></a></th>
-                <th scope="col" class="num"><a class="sort" href="{{.SortURL "total"}}">Total<span class="sort-ind">{{.SortIndicator "total"}}</span></a></th>
-                <th scope="col" class="num col-share"><a class="sort" href="{{.SortURL "share"}}">Share<span class="sort-ind">{{.SortIndicator "share"}}</span></a></th>
-                {{if .CostEnabled}}<th scope="col" class="num"><a class="sort" href="{{.SortURL "cost"}}">Cost<span class="sort-ind">{{.SortIndicator "cost"}}</span></a></th>{{end}}
+                <th scope="col" aria-sort="{{.AriaSort "key"}}"><a class="sort" href="{{.SortURL "key"}}">{{.GroupLabel}}<span class="sort-ind">{{.SortIndicator "key"}}</span></a></th>
+                <th scope="col" class="num col-sessions" aria-sort="{{.AriaSort "sessions"}}"><a class="sort" href="{{.SortURL "sessions"}}">Sessions<span class="sort-ind">{{.SortIndicator "sessions"}}</span></a></th>
+                <th scope="col" class="num col-input" aria-sort="{{.AriaSort "input"}}"><a class="sort" href="{{.SortURL "input"}}">Input<span class="sort-ind">{{.SortIndicator "input"}}</span></a></th>
+                <th scope="col" class="num col-output" aria-sort="{{.AriaSort "output"}}"><a class="sort" href="{{.SortURL "output"}}">Output<span class="sort-ind">{{.SortIndicator "output"}}</span></a></th>
+                <th scope="col" class="num" aria-sort="{{.AriaSort "total"}}"><a class="sort" href="{{.SortURL "total"}}">Total<span class="sort-ind">{{.SortIndicator "total"}}</span></a></th>
+                <th scope="col" class="num col-share" aria-sort="{{.AriaSort "share"}}"><a class="sort" href="{{.SortURL "share"}}">Share<span class="sort-ind">{{.SortIndicator "share"}}</span></a></th>
+                {{if .CostEnabled}}<th scope="col" class="num" aria-sort="{{.AriaSort "cost"}}"><a class="sort" href="{{.SortURL "cost"}}">Cost<span class="sort-ind">{{.SortIndicator "cost"}}</span></a></th>{{end}}
               </tr>
             </thead>
             <tbody>
@@ -157,17 +160,17 @@
           <table>
             <thead>
               <tr>
-                <th scope="col"><a class="sort" href="{{.SortURL "id"}}">Session<span class="sort-ind">{{.SortIndicator "id"}}</span></a></th>
-                <th scope="col"><a class="sort" href="{{.SortURL "title"}}">Title<span class="sort-ind">{{.SortIndicator "title"}}</span></a></th>
-                <th scope="col" class="col-status"><a class="sort" href="{{.SortURL "status"}}">Status<span class="sort-ind">{{.SortIndicator "status"}}</span></a></th>
-                <th scope="col" class="col-model"><a class="sort" href="{{.SortURL "model"}}">Model<span class="sort-ind">{{.SortIndicator "model"}}</span></a></th>
-                <th scope="col" class="col-project"><a class="sort" href="{{.SortURL "project"}}">Project<span class="sort-ind">{{.SortIndicator "project"}}</span></a></th>
-                <th scope="col" class="num col-context"><a class="sort" href="{{.SortURL "context"}}">Context<span class="sort-ind">{{.SortIndicator "context"}}</span></a></th>
-                <th scope="col" class="num col-input"><a class="sort" href="{{.SortURL "input"}}">Input<span class="sort-ind">{{.SortIndicator "input"}}</span></a></th>
-                <th scope="col" class="num col-output"><a class="sort" href="{{.SortURL "output"}}">Output<span class="sort-ind">{{.SortIndicator "output"}}</span></a></th>
-                <th scope="col" class="num"><a class="sort" href="{{.SortURL "total"}}">Total<span class="sort-ind">{{.SortIndicator "total"}}</span></a></th>
-                <th scope="col" class="num col-share"><a class="sort" href="{{.SortURL "share"}}">Share<span class="sort-ind">{{.SortIndicator "share"}}</span></a></th>
-                {{if .CostEnabled}}<th scope="col" class="num"><a class="sort" href="{{.SortURL "cost"}}">Cost<span class="sort-ind">{{.SortIndicator "cost"}}</span></a></th>{{end}}
+                <th scope="col" aria-sort="{{.AriaSort "id"}}"><a class="sort" href="{{.SortURL "id"}}">Session<span class="sort-ind">{{.SortIndicator "id"}}</span></a></th>
+                <th scope="col" aria-sort="{{.AriaSort "title"}}"><a class="sort" href="{{.SortURL "title"}}">Title<span class="sort-ind">{{.SortIndicator "title"}}</span></a></th>
+                <th scope="col" class="col-status" aria-sort="{{.AriaSort "status"}}"><a class="sort" href="{{.SortURL "status"}}">Status<span class="sort-ind">{{.SortIndicator "status"}}</span></a></th>
+                <th scope="col" class="col-model" aria-sort="{{.AriaSort "model"}}"><a class="sort" href="{{.SortURL "model"}}">Model<span class="sort-ind">{{.SortIndicator "model"}}</span></a></th>
+                <th scope="col" class="col-project" aria-sort="{{.AriaSort "project"}}"><a class="sort" href="{{.SortURL "project"}}">Project<span class="sort-ind">{{.SortIndicator "project"}}</span></a></th>
+                <th scope="col" class="num col-context" aria-sort="{{.AriaSort "context"}}"><a class="sort" href="{{.SortURL "context"}}">Context<span class="sort-ind">{{.SortIndicator "context"}}</span></a></th>
+                <th scope="col" class="num col-input" aria-sort="{{.AriaSort "input"}}"><a class="sort" href="{{.SortURL "input"}}">Input<span class="sort-ind">{{.SortIndicator "input"}}</span></a></th>
+                <th scope="col" class="num col-output" aria-sort="{{.AriaSort "output"}}"><a class="sort" href="{{.SortURL "output"}}">Output<span class="sort-ind">{{.SortIndicator "output"}}</span></a></th>
+                <th scope="col" class="num" aria-sort="{{.AriaSort "total"}}"><a class="sort" href="{{.SortURL "total"}}">Total<span class="sort-ind">{{.SortIndicator "total"}}</span></a></th>
+                <th scope="col" class="num col-share" aria-sort="{{.AriaSort "share"}}"><a class="sort" href="{{.SortURL "share"}}">Share<span class="sort-ind">{{.SortIndicator "share"}}</span></a></th>
+                {{if .CostEnabled}}<th scope="col" class="num" aria-sort="{{.AriaSort "cost"}}"><a class="sort" href="{{.SortURL "cost"}}">Cost<span class="sort-ind">{{.SortIndicator "cost"}}</span></a></th>{{end}}
               </tr>
             </thead>
             <tbody>
