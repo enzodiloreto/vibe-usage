@@ -1,0 +1,31 @@
+{
+  "version": "{{VERSION}}",
+  "description": "Local token-usage and cost dashboard for Mistral Vibe (zero JavaScript)",
+  "homepage": "https://github.com/enzodiloreto/vibe-usage",
+  "license": "TODO",
+  "notes": "TEMPLATE ONLY - NOT PUBLISHED. Publishing requires an owner-controlled Scoop bucket and credentials. Substitute {{VERSION}} and each {{SHA256_*}} from the release checksums.txt before adding to a bucket. The repository is currently unlicensed; set the license once the owner chooses one.",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/enzodiloreto/vibe-usage/releases/download/v{{VERSION}}/vibe-usage_{{VERSION}}_windows_amd64.zip",
+      "hash": "{{SHA256_WINDOWS_AMD64}}"
+    },
+    "arm64": {
+      "url": "https://github.com/enzodiloreto/vibe-usage/releases/download/v{{VERSION}}/vibe-usage_{{VERSION}}_windows_arm64.zip",
+      "hash": "{{SHA256_WINDOWS_ARM64}}"
+    }
+  },
+  "bin": "vibe-usage.exe",
+  "checkver": {
+    "github": "https://github.com/enzodiloreto/vibe-usage"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/enzodiloreto/vibe-usage/releases/download/v$version/vibe-usage_$version_windows_amd64.zip"
+      },
+      "arm64": {
+        "url": "https://github.com/enzodiloreto/vibe-usage/releases/download/v$version/vibe-usage_${version}_windows_arm64.zip"
+      }
+    }
+  }
+}

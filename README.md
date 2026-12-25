@@ -8,46 +8,88 @@ optional cost estimation, delta tracking, recorded history, and budget alerts.
 
 _The screenshots use a synthetic demo workspace with four recorded snapshots._
 
-## Install
+## Quickstart
+
+### 1. Get the binary
+
+Download the archive for your platform from the GitHub releases page
+(linux/darwin/windows, amd64/arm64), then verify it against the published
+`checksums.txt` before running:
+
+```sh
+# Linux amd64 example; pick the archive matching your OS/architecture.
+curl -LO https://github.com/enzodiloreto/vibe-usage/releases/latest/download/vibe-usage_linux_amd64.tar.gz
+curl -LO https://github.com/enzodiloreto/vibe-usage/releases/latest/download/checksums.txt
+grep vibe-usage_linux_amd64.tar.gz checksums.txt | sha256sum -c -
+tar xzf vibe-usage_linux_amd64.tar.gz
+```
+
+Or build from source (Go 1.22+; no other dependencies):
 
 ```sh
 go build -o vibe-usage .
 ```
 
-Prebuilt binaries for linux/darwin/windows (amd64/arm64) are attached to
-GitHub releases, built with GoReleaser.
-
-## Usage
+### 2. Run your first report
 
 ```sh
-vibe-usage                  # report over all sessions
-vibe-usage --top 10         # only the 10 heaviest sessions
-vibe-usage --today          # sessions active since local midnight
-vibe-usage --week           # sessions active in the last 7 days (rolling)
-vibe-usage --since 72h      # custom lookback: duration, date, or RFC3339
-vibe-usage --by-model       # aggregate by model
-vibe-usage --by-project     # aggregate by working directory
-vibe-usage --by-day         # aggregate by day (local time)
-vibe-usage --project ~/Apps/MyApp  # one project only
-vibe-usage --cost           # estimate cost in USD (see below)
-vibe-usage --refresh-prices # force a price update (normally automatic)
-vibe-usage --delta          # only what accumulated since the previous run
-vibe-usage --cost --delta --budget 5    # exit 3 when over budget
-vibe-usage --history        # record a snapshot; keep the live cumulative report
-vibe-usage --history --today # recorded usage since local midnight
-vibe-usage --history --week --by-day    # recorded daily usage for the last 7 days
-vibe-usage --history --delta --cost --budget 5 # budget the latest recorded interval
-vibe-usage --csv            # spreadsheet-friendly output
-vibe-usage --breakdown      # context composition after the report
-vibe-usage --session abc123 # one session by ID or unique prefix
-vibe-usage --roots-only     # exclude subagent sessions
-vibe-usage --json           # machine-readable output
-vibe-usage --watch          # refresh every 5s; clears the screen on a TTY
-vibe-usage --strict         # exit non-zero on any data warning (not notices)
-vibe-usage --completions bash   # shell completion script
-vibe-usage --serve          # web dashboard on http://127.0.0.1:8080
-vibe-usage --compact        # one-line summary for shell prompts
-vibe-usage --output report.txt  # write the report to a file
+vibe-usage                 # all sessions, live cumulative counters
+vibe-usage --today         # sessions active since local midnight
+vibe-usage --cost          # add a USD cost estimate
+```
+
+### 3. Start recording history (the baseline and the second snapshot)
+
+Vibe only keeps *current* cumulative counters, so past usage cannot be
+reconstructed from existing files. `vibe-usage` therefore **records** snapshots
+going forward. The first snapshot is a **baseline** — it marks "from now on"
+and is not a claim about earlier usage. Period and budget reports need a
+**second snapshot** to measure an interval; until then they say so instead of
+guessing. The simplest way to record continuously is the managed recorder:
+
+```sh
+vibe-usage --serve --record --interval 60s --cost
+# then open http://127.0.0.1:8080
+```
+
+This starts the read-only dashboard **and** a recorder owned by the web process
+that samples every 60s. Browser requests never write history. Once two or more
+snapshots exist, period views show real recorded usage.
+
+### 4. Set a budget
+
+```sh
+vibe-usage --history --today --cost --budget 5   # exit 3 only on a real overage
+```
+
+A recorded-period budget is never evaluated against lifetime counters: with
+only a baseline it reports "waiting for a second snapshot" rather than a false
+overage.
+
+### 5. Use an explicit offline price file (optional)
+
+```sh
+vibe-usage --cost --prices ./my-prices.json      # fully offline, never overwritten
+```
+
+`--prices FILE` disables all downloads and is never modified by `--refresh-prices`
+(that combination is rejected). See [Cost estimation](#cost-estimation) for the
+file format.
+
+### Common one-liners
+
+```sh
+vibe-usage --top 10                 # heaviest sessions
+vibe-usage --week --by-day          # daily groups for the last 7 days
+vibe-usage --since 72h --by-model   # custom lookback, grouped by model
+vibe-usage --project ~/Apps/MyApp   # one project only
+vibe-usage --delta                  # only what changed since the previous run
+vibe-usage --csv                    # spreadsheet-friendly output
+vibe-usage --json                   # machine-readable output
+vibe-usage --watch                  # refresh every 5s
+vibe-usage --serve                  # read-only dashboard on http://127.0.0.1:8080
+vibe-usage --insights --cost        # cache savings, rankings, forecast
+vibe-usage --compact                # one-line summary for shell prompts
 ```
 
 Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
@@ -81,8 +123,13 @@ Exit codes: `0` success, `1` runtime error, `2` flag error, `3` budget exceeded.
 | `--strict` | Exit non-zero on data warnings; informational history notices do not fail |
 | `--completions SHELL` | Print a completion script for `bash`, `zsh`, or `fish` and exit |
 | `--serve` | Serve the web dashboard over HTTP instead of printing a report |
+| `--record` | With `--serve`, run a managed recorder owned by the web process (implies `--history`; default cadence `60s` when `--interval` is omitted) |
 | `--addr ADDR` | Listen address for `--serve` (default `127.0.0.1:8080`) |
 | `--auth-token TOKEN` | Require HTTP basic auth (user `vibe`, password TOKEN) for `--serve` |
+| `--insights` | Append derived insights (cache savings, cost rankings, forecast) to the report; requires `--cost` |
+| `--history-compact` | Compact the history file and exit (opt-in maintenance) |
+| `--history-retain D` | With `--history-compact`, discard records older than duration D (e.g. `720h`) |
+| `--dry-run` | With `--history-compact`, preview the cutoff and reclaimable space without writing |
 | `--compact` | Print a single-line summary (for shell prompts and statuslines) |
 | `--config FILE` | Config file with default flag values (default `<user config dir>/vibe-usage/config.json`) |
 | `--output FILE` | Write the report to FILE instead of stdout |
@@ -274,13 +321,20 @@ usage cards, and per-day interval rows:
 It binds to localhost by default. To expose it beyond localhost, set
 `--auth-token TOKEN` to require HTTP basic auth (username `vibe`, password
 TOKEN, compared in constant time); without it there is **no authentication**,
-so do not expose an unprotected instance to untrusted networks. In serve mode
-`--vibe-home`, `--cost`, `--prices`, `--refresh-prices`, `--addr`,
-`--auth-token`, `--budget`, `--history`, and `--history-file` apply; the
-report-output flags are ignored. The server reads history but does not write
-it, migrate the legacy state file, or manage a recorder process. The recorder
-banner reports the last snapshot found in the file, not liveness of an
-external process.
+so do not expose an unprotected instance to untrusted networks. Every response
+carries a `Content-Security-Policy` with `script-src 'none'` and
+`object-src 'none'`, and the budget status uses a native, labelled `<meter>`
+with an exact text alternative.
+
+In serve mode `--vibe-home`, `--cost`, `--prices`, `--refresh-prices`, `--addr`,
+`--auth-token`, `--budget`, `--history`, `--history-file`, and `--record` apply;
+the report-output flags are ignored. Without `--record` the server only reads
+history and never writes it. With `--record` the web process owns a managed
+recorder (see [Quickstart](#quickstart)); the recorder banner then reports the
+real cadence, last sample, next sample and any errors, and distinguishes this
+known in-process recorder from an external file whose writer liveness is
+unknown. Browser GETs, exports and auto-refresh never record samples, and no
+URL can enable recording or destructive maintenance.
 
 ## Compact output
 
@@ -467,11 +521,92 @@ Watch mode caches parsed sessions and only re-reads files whose size or mtime
 changed. Model inheritance is recomputed after each load so parent updates
 propagate to children.
 
+## History format, migration and operations
+
+### Versioned records (v1 and v2)
+
+History is append-only JSONL. **Version 1** records store a full snapshot of
+every session on each tick. **Version 2** records are incremental: a periodic
+full **checkpoint**, then **deltas** that store only the sessions whose
+counters or metadata changed, plus lightweight **markers** on idle ticks. This
+means unchanged sessions no longer generate repeated full copies — measured on
+a 500-session synthetic workload, idle ticks shrink disk growth by ~99% and
+sparse-change ticks by ~94% versus v1 (see [Development](#development) for the
+benchmark). Readers reconstruct the full timeline from either version, and a
+file may mix v1 snapshots and v2 records: the last v1 snapshot anchors the
+first v2 delta.
+
+New writes use v2. **Older binaries only understand v1** and skip v2 records
+with a warning, so rolling back to an older binary means its reports ignore the
+newer v2 records. To roll back cleanly, restore a pre-upgrade backup of the
+history file, or compact back to v1 (below). Nothing is rewritten on startup;
+existing v1 files keep reading correctly and gain v2 records appended after
+them.
+
+A rebuildable sidecar index (`<history>.idx`) lets appends replay only from the
+latest checkpoint instead of rescanning the archive, and provides headline
+metadata in O(1). It is a cache, never a source of truth: a missing, corrupt or
+stale index is rebuilt from the source records automatically.
+
+### Compaction and retention (opt-in)
+
+Compaction and retention are explicit, opt-in operations; nothing is discarded
+unless you ask. Preview first with `--dry-run`:
+
+```sh
+# Preview: show the cutoff, affected records and reclaimable space.
+vibe-usage --history-compact --history-retain 720h --dry-run
+
+# Apply: keep the last 30 days, materializing a starting checkpoint at the cutoff.
+vibe-usage --history-compact --history-retain 720h
+```
+
+The retained file always starts from a materialized full checkpoint at the
+cutoff, preserving last-seen counters and coverage metadata, so the remaining
+timeline stays correct. The replacement is written to a temporary file,
+verified by reconstructing its timeline, and atomically renamed — an
+interrupted compaction leaves the original untouched. The default is to keep
+all history.
+
+### Recorder ownership
+
+Only one managed recorder may write a given history file at a time. `--serve
+--record` takes an exclusive heartbeat lock (`<history>.recorder.lock`); a
+second recorder for the same file is refused with a clear error, and a crashed
+recorder's stale lock is reclaimed automatically. Stop the recorder with
+Ctrl+C or SIGTERM to release ownership cleanly. One-off CLI writes
+(`--history`, `--history --watch`) remain safe and use the same cross-process
+append lock.
+
+## Privacy and data locality
+
+`vibe-usage` is local-first. It reads Vibe's session files and writes its own
+history, state, price-cache and index files under your cache/config
+directories. **Nothing is uploaded.** The only network access is the optional
+Mistral price refresh (disabled by `--prices FILE`); session data, project
+names and file paths are never sent anywhere.
+
+Files that contain potentially sensitive content:
+
+- Vibe's own `listing-summary.json` / `meta.json` (read-only input): session
+  titles and working-directory paths.
+- The `vibe-usage` history file: session IDs, titles, models and working
+  directories for recorded sessions.
+- The delta state file and price files: counters and price rates (no titles).
+
+The dashboard binds to localhost by default; keep it there or set
+`--auth-token` before exposing it. All HTML is escaped by Go's `html/template`
+and served with a `Content-Security-Policy` of `script-src 'none'`
+(`object-src 'none'`), so user data is never interpreted as markup or script.
+
 ## Development
 
 ```sh
 go vet ./...
 go test ./... -cover
+go test -race ./...
+# Benchmarks (500 synthetic sessions; set VIBE_BENCH_LONG=1 for the one-day run):
+go test -run '^$' -bench . -benchmem ./...
 ```
 
 ## Releasing
@@ -479,3 +614,31 @@ go test ./... -cover
 Push a `v*` tag; the release workflow builds archives with GoReleaser
 (`.goreleaser.yaml`) for linux/darwin/windows on amd64/arm64 and attaches them
 to a GitHub release. Locally: `goreleaser release --snapshot`.
+
+Homebrew and Scoop formulas live in `packaging/` as templates validated against
+the real archive names and checksums, but **they are not published**: the
+owner-controlled tap/bucket and credentials are required to release them, so do
+not treat those channels as live until the owner publishes them.
+
+### License
+
+This repository currently has **no license file**. Choosing a license is an
+owner decision (permissive options include MIT, Apache-2.0 and BSD-3-Clause;
+copyleft options include GPL-3.0 and AGPL-3.0). Until the owner selects one, the
+project is unlicensed and no licensing metadata is inserted into packages.
+
+### Behavior changes in this release
+
+- History writes are now **version 2** incremental records (checkpoints,
+  deltas, markers); v1 files still read correctly and older binaries skip v2
+  records (see [History format](#history-format-migration-and-operations).
+- `--prices FILE` combined with `--refresh-prices` is rejected (exit 2) to
+  protect custom price files; explicit prices stay fully offline.
+- A recorded-period `--budget` with only a baseline reports "unavailable /
+  waiting for a second snapshot" instead of evaluating lifetime counters;
+  exit 3 is kept for genuine over-budget reports and explicit lifetime budgets.
+- Relative time filters (`--today`, `--week`, `--since 72h`) now re-resolve on
+  every watch tick against one clock value per report, so they cross local
+  midnight correctly.
+- New opt-in flags: `--record`, `--insights`, `--history-compact`,
+  `--history-retain`, `--dry-run`.
