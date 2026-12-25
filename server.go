@@ -220,6 +220,7 @@ type indexData struct {
 	TopProjects     []breakdownLink
 	TopModels       []breakdownLink
 	HasInsights     bool
+	InsightsPanel   *insightsPanel // Phase 5 derived insights (comparison, forecast, what-ifs)
 }
 
 // SortURL builds a dashboard URL that sorts by field, toggling the direction
@@ -972,6 +973,38 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// Ranked breakdowns with filtered drill-down links.
 	data.TopProjects, data.TopModels = buildBreakdowns(report, data)
 	data.HasInsights = len(data.TopProjects) > 0 || len(data.TopModels) > 0
+	// Derived insights (comparison, forecast, heavy sessions, what-ifs) when
+	// pricing is enabled. These are computed from the same report and timeline
+	// already loaded for this request, so nothing is re-read from disk.
+	if ws.opts.cost {
+		var daily []dailySpend
+		if ws.opts.history && len(snapshots) >= 2 {
+			daily = dailyCostBuckets(snapshots, spec.options.Prices, now)
+		}
+		var dataAge time.Duration
+		if historyInfo.LatestAt != nil {
+			dataAge = now.Sub(*historyInfo.LatestAt)
+		}
+		var historyStart time.Time
+		if historyInfo.StartedAt != nil {
+			historyStart = *historyInfo.StartedAt
+		} else if len(snapshots) > 0 {
+			historyStart = snapshots[0].RecordedAt
+		}
+		kind, _ := CompareKindForPeriod(spec.filters.Period)
+		report.Insights = buildInsightsFull(report, InsightsOptions{
+			Snapshots:    snapshots,
+			HistoryStart: historyStart,
+			DailyCosts:   daily,
+			Now:          now,
+			Prices:       spec.options.Prices,
+			PriceSource:  spec.options.PriceSource,
+			DataAge:      dataAge,
+			Budget:       ws.opts.budget,
+			CompareKind:  kind,
+		})
+		data.InsightsPanel = buildInsightsPanel(report.Insights, report.CostEnabled)
+	}
 	// Open the advanced filters panel when it carries a validation error.
 	data.AdvancedOpen = spec.err != nil
 	data.Theme = theme

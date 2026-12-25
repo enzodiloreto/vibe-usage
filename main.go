@@ -68,6 +68,7 @@ type cliOptions struct {
 	dryRun          bool             // preview --history-compact without writing
 	intervalSet     bool             // whether --interval was explicitly provided
 	insights        bool             // opt-in expanded insights and forecasts
+	simulateModel   string           // optional --simulate-model what-if target
 	clock           func() time.Time // injectable clock; nil means time.Now
 }
 
@@ -243,7 +244,8 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.includeArchived, "include-archived", false, "include archived sessions (excluded by default)")
 	flags.BoolVar(&opts.breakdown, "breakdown", false, "print the context breakdown (system/tools/skills/conversation) after the report")
 	flags.BoolVar(&opts.strict, "strict", false, "exit non-zero on data warnings (informational notices do not fail)")
-	flags.BoolVar(&opts.insights, "insights", false, "append derived insights (cache savings, rankings, forecast) to the report; requires --cost")
+	flags.BoolVar(&opts.insights, "insights", false, "append derived insights (cache savings, rankings, forecast, comparisons) to the report; requires --cost")
+	flags.StringVar(&opts.simulateModel, "simulate-model", "", "with --cost, reprice the selected usage on this model ID as a what-if estimate (implies --insights; never changes settings)")
 	flags.StringVar(&opts.completions, "completions", "", "print a shell completion script (bash, zsh, or fish) and exit")
 	flags.BoolVar(&opts.serve, "serve", false, "serve the web UI over HTTP instead of printing a report")
 	flags.BoolVar(&opts.record, "record", false, "with --serve, run a managed recorder owned by the web process (implies --history)")
@@ -358,6 +360,14 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	if opts.insights && !opts.cost {
 		fmt.Fprintln(stderr, "vibe-usage: --insights requires --cost")
 		return opts, errors.New("insights without cost")
+	}
+	if opts.simulateModel != "" && !opts.cost {
+		fmt.Fprintln(stderr, "vibe-usage: --simulate-model requires --cost")
+		return opts, errors.New("simulate-model without cost")
+	}
+	if opts.simulateModel != "" {
+		// A what-if is part of the insights view, so requesting one implies it.
+		opts.insights = true
 	}
 
 	if opts.completions != "" {
@@ -720,7 +730,28 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			if historyInfo.LatestAt != nil {
 				dataAge = now.Sub(*historyInfo.LatestAt)
 			}
-			report.Insights = buildInsights(report, daily, now, prices, priceSource, dataAge)
+			// The CLI reads the full timeline, so the first snapshot is the true
+			// first record used to detect incomplete comparison coverage.
+			var historyStart time.Time
+			if historyInfo.StartedAt != nil {
+				historyStart = *historyInfo.StartedAt
+			} else if len(snapshots) > 0 {
+				historyStart = snapshots[0].RecordedAt
+			}
+			// Equivalent-window comparison follows the active time filter.
+			kind, _ := CompareKindForFilter(opts.filter, since, now)
+			report.Insights = buildInsightsFull(report, InsightsOptions{
+				Snapshots:     snapshots,
+				HistoryStart:  historyStart,
+				DailyCosts:    daily,
+				Now:           now,
+				Prices:        prices,
+				PriceSource:   priceSource,
+				DataAge:       dataAge,
+				Budget:        opts.budget,
+				CompareKind:   kind,
+				SimulateModel: opts.simulateModel,
+			})
 		}
 		if opts.strict && len(report.Warnings) > 0 {
 			return fmt.Errorf("strict mode: %d warning(s): %s", len(report.Warnings), strings.Join(report.Warnings, "; "))
@@ -862,6 +893,9 @@ func printInsights(w io.Writer, ins *Insights) error {
 	if ins.CacheSavingsNote != "" {
 		fmt.Fprintf(w, "  Estimated cache savings: $%.2f (%s)\n", ins.CacheSavingsUSD, ins.CacheSavingsNote)
 	}
+	if ins.CacheHitRateChangePP != nil {
+		fmt.Fprintf(w, "  Cache hit-rate change: %+.1f pp (%s)\n", *ins.CacheHitRateChangePP, ins.CacheHitRateChangeNote)
+	}
 	if len(ins.TopModels) > 0 {
 		fmt.Fprintln(w, "  Top models by estimated cost:")
 		for i, m := range ins.TopModels {
@@ -875,15 +909,63 @@ func printInsights(w io.Writer, ins *Insights) error {
 			fmt.Fprintf(w, "    %s: $%.2f (%.1f%% of cost)%s\n", m.Key, m.CostUSD, m.CostShare*100, inferred)
 		}
 	}
+	if ins.Comparison != nil {
+		cmp := ins.Comparison
+		fmt.Fprintf(w, "  Comparison (%s): %s $%.2f / %s tokens vs %s $%.2f / %s tokens\n",
+			cmp.Kind, cmp.CurrentLabel, cmp.CurrentCost, formatInt(cmp.CurrentTokens),
+			cmp.PreviousLabel, cmp.PreviousCost, formatInt(cmp.PreviousTokens))
+		switch {
+		case cmp.CostDeltaPct != nil:
+			fmt.Fprintf(w, "    Cost change: %+.1f%%; token change: %s\n", *cmp.CostDeltaPct, formatDeltaPct(cmp.TokenDeltaPct))
+		case cmp.SuppressedReason != "":
+			fmt.Fprintf(w, "    Change suppressed: %s\n", cmp.SuppressedReason)
+		}
+		if cmp.Note != "" {
+			fmt.Fprintf(w, "    Note: %s\n", cmp.Note)
+		}
+	}
+	if len(ins.HeavySessions) > 0 {
+		fmt.Fprintln(w, "  Heavy sessions (dominant estimated cost):")
+		for _, h := range ins.HeavySessions {
+			fmt.Fprintf(w, "    %s: $%.2f (%.1f%% of cost) — %s\n", h.ID, h.CostUSD, h.CostShare*100, h.Reason)
+		}
+	}
+	if len(ins.CheaperModels) > 0 {
+		fmt.Fprintln(w, "  Cheaper-model what-ifs (same volumes, known prices):")
+		for _, s := range ins.CheaperModels {
+			fmt.Fprintf(w, "    %s -> %s: $%.2f -> $%.2f (save $%.2f)\n", s.FromModel, s.ToModel, s.CurrentCostUSD, s.SimulatedCostUSD, s.DifferenceUSD)
+		}
+		fmt.Fprintf(w, "    %s\n", ins.CheaperModels[0].Assumptions)
+	}
+	if ins.Simulation != nil {
+		s := ins.Simulation
+		fmt.Fprintf(w, "  What-if (%s -> %s): $%.2f -> $%.2f (difference $%.2f)\n", s.FromModel, s.ToModel, s.CurrentCostUSD, s.SimulatedCostUSD, s.DifferenceUSD)
+		fmt.Fprintf(w, "    %s\n", s.Assumptions)
+	}
 	if ins.Forecast != nil {
 		if ins.Forecast.Status == "ok" {
 			fmt.Fprintf(w, "  Forecast: projected month $%.2f (MTD $%.2f, avg $%.2f/day over %d days; %s)\n",
 				ins.Forecast.ProjectedMonthUSD, ins.Forecast.MonthToDateUSD, ins.Forecast.AvgDailyUSD, ins.Forecast.EligibleDays, ins.Forecast.Method)
+			if ins.Forecast.EstimatedTodayUSD > 0 {
+				fmt.Fprintf(w, "    Estimated spend today: $%.2f\n", ins.Forecast.EstimatedTodayUSD)
+			}
+			if ins.Forecast.TimeToBudgetNote != "" {
+				fmt.Fprintf(w, "    Time to budget: %s\n", ins.Forecast.TimeToBudgetNote)
+			}
 		} else {
 			fmt.Fprintf(w, "  Forecast: unavailable — %s\n", ins.Forecast.Reason)
 		}
 	}
 	return nil
+}
+
+// formatDeltaPct renders an optional percentage delta, or a dash when it was
+// suppressed.
+func formatDeltaPct(p *float64) string {
+	if p == nil {
+		return "suppressed"
+	}
+	return fmt.Sprintf("%+.1f%%", *p)
 }
 
 // printBudgetStatus writes the human-readable budget line. An unavailable

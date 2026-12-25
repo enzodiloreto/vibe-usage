@@ -209,6 +209,57 @@
         <p class="meta">Select a row to drill into that project or model. Shares are of the selected total; estimates keep their assumptions close.</p>
       </section>
       {{end}}
+      {{if .InsightsPanel}}
+      <section class="insights-panel" aria-label="Insights">
+        <h2>Insights</h2>
+        {{if .InsightsPanel.Comparison}}
+        <div class="comparison">
+          <h3>{{.InsightsPanel.Comparison.CurrentLabel}} vs {{.InsightsPanel.Comparison.PreviousLabel}}</h3>
+          <p class="comparison-windows">
+            <strong>{{.InsightsPanel.Comparison.CurrentLabel}}:</strong> {{.InsightsPanel.Comparison.CurrentValue}}<br>
+            <strong>{{.InsightsPanel.Comparison.PreviousLabel}}:</strong> {{.InsightsPanel.Comparison.PreviousValue}}
+          </p>
+          {{if .InsightsPanel.Comparison.Delta}}<p class="delta delta-{{.InsightsPanel.Comparison.DeltaClass}}">{{.InsightsPanel.Comparison.Delta}}</p>{{end}}
+          {{if .InsightsPanel.Comparison.Suppressed}}<p class="meta">Change suppressed: {{.InsightsPanel.Comparison.Suppressed}}</p>{{end}}
+          {{if .InsightsPanel.Comparison.Note}}<p class="meta">{{.InsightsPanel.Comparison.Note}}</p>{{end}}
+        </div>
+        {{end}}
+        {{if .InsightsPanel.CacheRows}}
+        <ul class="insight-rows">
+          {{range .InsightsPanel.CacheRows}}<li><strong>{{.Label}}:</strong> {{.Value}}{{if .Note}} <span class="meta">{{.Note}}</span>{{end}}</li>{{end}}
+        </ul>
+        {{end}}
+        {{if .InsightsPanel.ForecastRows}}
+        <ul class="insight-rows">
+          {{range .InsightsPanel.ForecastRows}}<li><strong>{{.Label}}:</strong> {{.Value}}{{if .Note}} <span class="meta">{{.Note}}</span>{{end}}</li>{{end}}
+        </ul>
+        {{end}}
+        {{if .InsightsPanel.HeavySessions}}
+        <div class="heavy-sessions">
+          <h3>Heavy sessions</h3>
+          <ul>
+            {{range .InsightsPanel.HeavySessions}}<li><code>{{.ID}}</code> <span class="num">{{.Value}}</span> <span class="meta">{{.Share}}</span> &mdash; {{.Reason}}</li>{{end}}
+          </ul>
+        </div>
+        {{end}}
+        {{if .InsightsPanel.CheaperModels}}
+        <div class="cheaper-models">
+          <h3>Cheaper-model what-ifs</h3>
+          <ul>
+            {{range .InsightsPanel.CheaperModels}}<li>{{.From}} &rarr; {{.To}}: {{.Current}} &rarr; {{.Simulated}} (save {{.Difference}})</li>{{end}}
+          </ul>
+          <p class="meta">Same token volumes on known prices; quality, capability and cache behavior may differ. Estimate only; no settings changed.</p>
+        </div>
+        {{end}}
+        {{if .InsightsPanel.Simulation}}
+        <div class="simulation">
+          <h3>What-if: all usage on {{.InsightsPanel.Simulation.To}}</h3>
+          <p>{{.InsightsPanel.Simulation.From}} &rarr; {{.InsightsPanel.Simulation.To}}: {{.InsightsPanel.Simulation.Current}} &rarr; {{.InsightsPanel.Simulation.Simulated}} (difference {{.InsightsPanel.Simulation.Difference}})</p>
+          <p class="meta">Estimate only; no settings changed.</p>
+        </div>
+        {{end}}
+      </section>
+      {{end}}
       {{if .Grouping}}
         {{if .Groups}}
         <div class="table-wrap">

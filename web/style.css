@@ -576,6 +576,76 @@ button:active:not(:disabled) {
   text-decoration: underline;
 }
 
+/* Derived insights panel: comparison, forecast, heavy sessions, what-ifs. */
+.insights-panel {
+  margin-block: 1rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.insights-panel h2 {
+  font-size: 1rem;
+  margin: 0 0 0.6rem;
+}
+
+.insights-panel h3 {
+  font-size: 0.85rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 0.6rem 0 0.3rem;
+}
+
+.insights-panel .comparison-windows {
+  margin: 0.2rem 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.insights-panel .delta {
+  font-weight: 600;
+  margin: 0.3rem 0;
+}
+
+/* Direction colors use the semantic tokens so they adapt to light/dark
+   automatically: rising cost/spend reads as a warning, falling reads as accent. */
+.insights-panel .delta-up {
+  color: var(--error-border);
+}
+
+.insights-panel .delta-down {
+  color: var(--accent);
+}
+
+.insights-panel .delta-flat,
+.insights-panel .delta-suppressed {
+  color: var(--muted);
+}
+
+.insight-rows {
+  margin: 0.4rem 0;
+  padding-inline-start: 1.2rem;
+}
+
+.insight-rows li {
+  margin-block: 0.25rem;
+  font-size: 0.9rem;
+}
+
+.insights-panel .heavy-sessions ul,
+.insights-panel .cheaper-models ul {
+  margin: 0.3rem 0;
+  padding-inline-start: 1.2rem;
+}
+
+.insights-panel .heavy-sessions li,
+.insights-panel .cheaper-models li {
+  margin-block: 0.25rem;
+  font-size: 0.9rem;
+}
+
 /* Native meter for the budget: accessible by default, capped at the limit,
    with the exact text alternative carried inside the element. */
 .budget-meter {
