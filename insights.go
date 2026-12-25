@@ -25,6 +25,15 @@ type Insights struct {
 	TopProjects      []RankedGroup     `json:"top_projects,omitempty"`
 	Forecast         *Forecast         `json:"forecast,omitempty"`
 	Comparison       *WindowComparison `json:"comparison,omitempty"`
+	// CacheHitRateChangePP is the cache hit-rate change versus the previous
+	// equivalent window, in percentage points (not a relative percent). It is
+	// nil when either window has no measured input.
+	CacheHitRateChangePP   *float64          `json:"cache_hit_rate_change_pp,omitempty"`
+	CacheHitRateChangeNote string            `json:"cache_hit_rate_change_note,omitempty"`
+	HeavySessions          []HeavySession    `json:"heavy_sessions,omitempty"`
+	CheaperModels          []CheaperModelSim `json:"cheaper_models,omitempty"`
+	// Simulation is a whole-report what-if requested with --simulate-model.
+	Simulation *CheaperModelSim `json:"simulation,omitempty"`
 }
 
 // buildInsights derives the insights for a report. dailyCosts provides
@@ -153,6 +162,7 @@ func RankGroups(groups []Group, totalCost float64) []RankedGroup {
 // WindowComparison compares two equivalent windows under the same filters and
 // price assumptions. Both windows are stated so the comparison is auditable.
 type WindowComparison struct {
+	Kind           string    `json:"kind,omitempty"` // "today", "week", or "month"
 	CurrentLabel   string    `json:"current_label"`
 	CurrentStart   time.Time `json:"current_start"`
 	CurrentEnd     time.Time `json:"current_end"`
@@ -163,10 +173,16 @@ type WindowComparison struct {
 	PreviousEnd    time.Time `json:"previous_end"`
 	PreviousCost   float64   `json:"previous_cost_usd"`
 	PreviousTokens int64     `json:"previous_tokens"`
-	// CostDeltaPct is nil when the previous window is zero or coverage is
-	// incomplete, suppressing a misleading percentage.
+	// CurrentCacheHitRate and PreviousCacheHitRate are nil when the window has
+	// no measured input, so a missing rate is distinct from a measured zero.
+	CurrentCacheHitRate  *float64 `json:"current_cache_hit_rate,omitempty"`
+	PreviousCacheHitRate *float64 `json:"previous_cache_hit_rate,omitempty"`
+	// CostDeltaPct and TokenDeltaPct are nil when the previous window is zero
+	// or coverage is incomplete, suppressing a misleading percentage.
 	CostDeltaPct     *float64 `json:"cost_delta_pct,omitempty"`
+	TokenDeltaPct    *float64 `json:"token_delta_pct,omitempty"`
 	SuppressedReason string   `json:"suppressed_reason,omitempty"`
+	Note             string   `json:"note,omitempty"` // e.g. prior-month length clamp
 }
 
 // Forecast is a projected-spend estimate with its method and coverage stated.
@@ -181,6 +197,28 @@ type Forecast struct {
 	MonthToDateUSD    float64   `json:"month_to_date_usd,omitempty"`
 	ProjectedMonthUSD float64   `json:"projected_month_usd,omitempty"`
 	DataAge           string    `json:"data_age,omitempty"`
+	// EstimatedTodayUSD is the measured spend so far today plus the projected
+	// remainder of today at the average daily rate.
+	EstimatedTodayUSD float64 `json:"estimated_today_usd,omitempty"`
+	// Time-to-budget estimate against a configured monthly budget.
+	BudgetUSD          float64 `json:"budget_usd,omitempty"`
+	TimeToBudgetStatus string  `json:"time_to_budget_status,omitempty"` // "ok", "exceeded", "zero-pace", "no-budget"
+	TimeToBudgetDays   float64 `json:"time_to_budget_days,omitempty"`
+	TimeToBudgetNote   string  `json:"time_to_budget_note,omitempty"`
+}
+
+// HeavySession flags one session whose estimated cost dominates the selected
+// total, with the threshold and reason stated so the claim is explainable.
+type HeavySession struct {
+	ID           string  `json:"id"`
+	Title        string  `json:"title,omitempty"`
+	Model        string  `json:"model,omitempty"`
+	Project      string  `json:"project,omitempty"`
+	CostUSD      float64 `json:"cost_usd"`
+	Tokens       int64   `json:"tokens"`
+	CostShare    float64 `json:"cost_share"`
+	ThresholdUSD float64 `json:"threshold_usd"`
+	Reason       string  `json:"reason"`
 }
 
 const (
