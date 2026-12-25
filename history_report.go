@@ -226,6 +226,16 @@ func filterHistoryEvents(current []Session, events []historyEvent, opts ReportOp
 		kept = filtered
 	}
 
+	if opts.Model != "" {
+		filtered := kept[:0]
+		for _, event := range kept {
+			if event.session.Model == opts.Model {
+				filtered = append(filtered, event)
+			}
+		}
+		kept = filtered
+	}
+
 	if opts.TitleQuery != "" {
 		needle := strings.ToLower(opts.TitleQuery)
 		filtered := kept[:0]

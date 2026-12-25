@@ -381,6 +381,201 @@ button:active:not(:disabled) {
   margin: 0;
 }
 
+/* Phase 4 hierarchy: compact header, quick controls, disclosures. */
+.header-status strong {
+  color: var(--text);
+}
+
+.header-details,
+.secondary-details,
+.trend-table-details,
+.advanced {
+  margin-block: 0.5rem;
+}
+
+.header-details summary,
+.secondary-details summary,
+.trend-table-details summary,
+.advanced summary,
+.recorder summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  width: fit-content;
+}
+
+.header-details summary:hover,
+.secondary-details summary:hover,
+.trend-table-details summary:hover,
+.advanced summary:hover,
+.recorder summary:hover {
+  color: var(--text);
+}
+
+.header-details[open] summary,
+.secondary-details[open] summary,
+.trend-table-details[open] summary,
+.advanced[open] summary,
+.recorder[open] summary {
+  margin-block-end: 0.4rem;
+}
+
+/* Recorder is now a disclosure: summary carries the status title. */
+.recorder summary strong {
+  display: inline;
+  margin-block-end: 0;
+}
+
+.recorder[open] {
+  padding-block-end: 0.75rem;
+}
+
+/* Bookmarkable quick-period navigation. */
+.period-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-block-end: 0.75rem;
+}
+
+.period-nav a {
+  display: inline-block;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--input-border);
+  border-radius: 999px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 0.85rem;
+  font-weight: 500;
+  background: var(--surface);
+}
+
+.period-nav a:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.period-nav a.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Advanced filters disclosure inside the form. */
+.advanced {
+  flex-basis: 100%;
+}
+
+.advanced-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: end;
+  padding-block-start: 0.6rem;
+}
+
+/* Active filter chips with removal links. */
+.active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-block-end: 0.75rem;
+}
+
+.filter-chip {
+  display: inline-block;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--text);
+  text-decoration: none;
+  font-size: 0.8rem;
+}
+
+.filter-chip:hover {
+  border-color: var(--error-border);
+  color: var(--error-border);
+}
+
+/* Primary vs secondary metric cards. */
+.cards.primary .card .value {
+  font-size: 1.6rem;
+}
+
+.cards.secondary {
+  margin-block-start: 0.5rem;
+}
+
+/* Trend metric switch (Tokens / Estimated cost). */
+.trend-metrics {
+  display: inline-flex;
+  gap: 0.25rem;
+  margin-block-end: 0.5rem;
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.trend-metrics a {
+  padding: 0.3rem 0.7rem;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 0.82rem;
+  font-weight: 500;
+  background: var(--surface);
+}
+
+.trend-metrics a:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.trend-metrics a.active {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Ranked breakdowns with drill-down links. */
+.breakdowns {
+  margin-block: 1rem;
+}
+
+.breakdown-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1rem;
+}
+
+.breakdown-cols h3 {
+  font-size: 0.85rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin: 0 0 0.4rem;
+}
+
+.breakdown-list {
+  margin: 0;
+  padding-inline-start: 1.2rem;
+}
+
+.breakdown-list li {
+  margin-block: 0.25rem;
+  font-size: 0.9rem;
+}
+
+.breakdown-list a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.breakdown-list a:hover {
+  text-decoration: underline;
+}
+
 /* Native meter for the budget: accessible by default, capped at the limit,
    with the exact text alternative carried inside the element. */
 .budget-meter {

@@ -190,6 +190,7 @@ type ReportOptions struct {
 	Session         string
 	RootsOnly       bool
 	Project         string
+	Model           string // exact model match filter (used by dashboard drill-downs)
 	TitleQuery      string // case-insensitive substring match on titles
 	IncludeArchived bool
 	Since           time.Time // zero means no time filter
@@ -738,6 +739,16 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		}
 		if noWorkingDir > 0 {
 			allWarnings = append(allWarnings, fmt.Sprintf("%d session(s) have no working directory and were excluded by the project filter", noWorkingDir))
+		}
+		selected = kept
+	}
+
+	if opts.Model != "" {
+		var kept []Session
+		for _, session := range selected {
+			if session.Model == opts.Model {
+				kept = append(kept, session)
+			}
 		}
 		selected = kept
 	}

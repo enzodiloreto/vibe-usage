@@ -289,6 +289,23 @@ stylesheet are embedded in the binary via `go:embed`. It offers:
   `data-theme` on `<html>`
 - optional auto-refresh through the Refresh select (a `<meta refresh>` tag,
   still no JS)
+- a compact header showing the active period, live/recorded basis and last
+  sample, with file paths and full pricing sources inside a native
+  `<details>` disclosure
+- bookmarkable quick-period links (Today / Last 7 days / This month / All
+  time), active-filter chips with per-filter removal links, and advanced
+  filters (custom since, model, grouping, paging, refresh, delta, roots,
+  archived) inside a `<details>` panel that opens automatically on validation
+  errors
+- four primary metric cards (estimated spend, budget remaining, total tokens,
+  cache hit rate when pricing is enabled) with input/output split, cached
+  tokens, root/subagent counts and context moved into a "More metrics"
+  disclosure
+- a trend metric switch (Tokens / Estimated cost, via `?trend=cost`) with an
+  accessible data table behind a disclosure, distinguishing measured zero from
+  missing data
+- a leading projects & models breakdown with filtered drill-down links
+  (`?project=...`, `?model=...`)
 
 Custom periods and latest-delta views are ordinary bookmarkable URLs, and the
 same parameters are preserved by exports and detail links:

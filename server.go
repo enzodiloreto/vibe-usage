@@ -133,6 +133,7 @@ type pagerInfo struct {
 type filterValues struct {
 	Session  string
 	Project  string
+	Model    string
 	Title    string
 	Period   string
 	Since    string
@@ -144,13 +145,42 @@ type filterValues struct {
 	Archived bool
 }
 
+// periodLink is one bookmarkable quick-period shortcut in the header nav.
+type periodLink struct {
+	Label  string
+	URL    string
+	Active bool
+}
+
+// activeFilter is one applied filter shown with a removal link.
+type activeFilter struct {
+	Label     string
+	RemoveURL string
+}
+
+// trendTableRow is one accessible data-table row mirroring the trend chart.
+type trendTableRow struct {
+	Day   string
+	Value string
+}
+
+// breakdownLink is one ranked project/model with a filtered drill-down URL.
+type breakdownLink struct {
+	Key   string
+	Value string
+	Share string
+	URL   string
+}
+
 type indexData struct {
 	Title           string
 	GeneratedAt     string
 	VibeHome        string
 	Scope           string
 	Error           string
-	Cards           []card
+	Cards           []card // deprecated: kept populated; templates use Primary/Secondary
+	PrimaryCards    []card
+	SecondaryCards  []card
 	Filters         filterValues
 	RefreshSeconds  int
 	Warnings        []string
@@ -176,6 +206,20 @@ type indexData struct {
 	TrendNote       string
 	Budget          *budgetBanner
 	Recorder        *recorderBanner
+
+	// Phase 4 hierarchy additions.
+	PeriodLabel     string         // active period, human label
+	BasisLabel      string         // "Live cumulative" or "Recorded deltas"
+	LastSampleLabel string         // last recorded sample, or ""
+	PriceSourceFull string         // full pricing source for the details disclosure
+	PeriodLinks     []periodLink   // bookmarkable Today/7d/Month/All time
+	ActiveFilters   []activeFilter // applied filters with removal links
+	AdvancedOpen    bool           // open the advanced <details> on validation errors
+	TrendMetric     string         // "tokens" or "cost"
+	TrendTable      []trendTableRow
+	TopProjects     []breakdownLink
+	TopModels       []breakdownLink
+	HasInsights     bool
 }
 
 // SortURL builds a dashboard URL that sorts by field, toggling the direction
@@ -218,6 +262,146 @@ func (d indexData) AriaSort(field string) string {
 		return "ascending"
 	}
 	return "descending"
+}
+
+// PeriodURL builds a dashboard URL that selects the given quick period while
+// preserving every other filter. An empty period means "All time" and also
+// clears any stale custom `since` input so switching away from a custom date
+// cannot carry a conflicting value.
+func (d indexData) PeriodURL(period string) string {
+	q := cloneValues(d.Query)
+	if period == "" {
+		q.Del("period")
+	} else {
+		q.Set("period", period)
+	}
+	// Switching to a named period clears any custom since value.
+	if period != "custom" {
+		q.Del("since")
+	}
+	q.Del("page")
+	return "/?" + q.Encode()
+}
+
+// TrendMetricURL builds a dashboard URL that selects the trend metric
+// ("tokens" or "cost") while preserving all other filters.
+func (d indexData) TrendMetricURL(metric string) string {
+	q := cloneValues(d.Query)
+	if metric == "tokens" {
+		q.Del("trend")
+	} else {
+		q.Set("trend", metric)
+	}
+	q.Del("page")
+	return "/?" + q.Encode()
+}
+
+// TrendMetricActive reports whether the given trend metric is the active one.
+func (d indexData) TrendMetricActive(metric string) bool {
+	if metric == "tokens" {
+		return d.TrendMetric != "cost"
+	}
+	return d.TrendMetric == metric
+}
+
+// filterURL builds a dashboard URL that sets one filter to value (or clears it
+// when value is empty) while preserving the other filters, for drill-down links.
+func (d indexData) filterURL(key, value string) string {
+	q := cloneValues(d.Query)
+	if value == "" {
+		q.Del(key)
+	} else {
+		q.Set(key, value)
+	}
+	q.Del("page")
+	return "/?" + q.Encode()
+}
+
+// periodLabel returns a human label for the active period filter.
+func periodLabel(f filterValues) string {
+	switch f.Period {
+	case "today":
+		return "Today"
+	case "week":
+		return "Last 7 days"
+	case "month":
+		return "This month"
+	case "custom":
+		if f.Since != "" {
+			return "Since " + f.Since
+		}
+		return "Custom period"
+	default:
+		return "All time"
+	}
+}
+
+// buildPeriodLinks returns the bookmarkable quick-period shortcuts, marking
+// the active one from the current filter period.
+func buildPeriodLinks(d indexData) []periodLink {
+	defs := []struct {
+		label  string
+		period string
+	}{
+		{"Today", "today"},
+		{"Last 7 days", "week"},
+		{"This month", "month"},
+		{"All time", ""},
+	}
+	links := make([]periodLink, 0, len(defs))
+	for _, def := range defs {
+		links = append(links, periodLink{
+			Label:  def.label,
+			URL:    d.PeriodURL(def.period),
+			Active: d.Filters.Period == def.period,
+		})
+	}
+	return links
+}
+
+// buildActiveFilters lists the applied filters with removal links, so the
+// active scope is visible and each filter can be cleared individually.
+func buildActiveFilters(d indexData) []activeFilter {
+	var out []activeFilter
+	remove := func(key string) string {
+		q := cloneValues(d.Query)
+		q.Del(key)
+		q.Del("page")
+		return "/?" + q.Encode()
+	}
+	if d.Filters.Period == "custom" && d.Filters.Since != "" {
+		out = append(out, activeFilter{Label: "since " + d.Filters.Since, RemoveURL: remove("since")})
+	} else if d.Filters.Period != "" {
+		label := map[string]string{"today": "Today", "week": "Last 7 days", "month": "This month"}[d.Filters.Period]
+		if label != "" {
+			out = append(out, activeFilter{Label: label, RemoveURL: remove("period")})
+		}
+	}
+	if d.Filters.Project != "" {
+		out = append(out, activeFilter{Label: "project " + d.Filters.Project, RemoveURL: remove("project")})
+	}
+	if d.Filters.Model != "" {
+		out = append(out, activeFilter{Label: "model " + d.Filters.Model, RemoveURL: remove("model")})
+	}
+	if d.Filters.Session != "" {
+		out = append(out, activeFilter{Label: "session " + d.Filters.Session, RemoveURL: remove("session")})
+	}
+	if d.Filters.Title != "" {
+		out = append(out, activeFilter{Label: "title ~ " + d.Filters.Title, RemoveURL: remove("q")})
+	}
+	if d.Filters.Group != "" {
+		out = append(out, activeFilter{Label: "grouped by " + d.Filters.Group, RemoveURL: remove("group")})
+	}
+	if d.Filters.Roots {
+		out = append(out, activeFilter{Label: "roots only", RemoveURL: remove("roots")})
+	}
+	if d.Filters.Archived {
+		out = append(out, activeFilter{Label: "incl. archived", RemoveURL: remove("archived")})
+	}
+	if d.Filters.Delta {
+		out = append(out, activeFilter{Label: "latest delta", RemoveURL: remove("delta")})
+	}
+	return out
 }
 
 // ExportURL builds an export URL carrying the current filters.
@@ -275,6 +459,7 @@ type requestSpec struct {
 	dir      string
 	pageSize int
 	page     int
+	trend    string // "tokens" (default) or "cost"
 }
 
 // newWebServer builds the web server with injected prices. Callers that need
@@ -555,6 +740,7 @@ func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 	filters := filterValues{
 		Session:  q.Get("session"),
 		Project:  q.Get("project"),
+		Model:    q.Get("model"),
 		Title:    q.Get("q"),
 		Period:   q.Get("period"),
 		Since:    q.Get("since"),
@@ -567,7 +753,7 @@ func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 	}
 	spec.filters = filters
 	switch filters.Period {
-	case "", "today", "week", "custom":
+	case "", "today", "week", "month", "custom":
 	default:
 		filters.Period = ""
 	}
@@ -613,6 +799,8 @@ func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 		since = localMidnight(now)
 	case "week":
 		since = now.Add(-7 * 24 * time.Hour)
+	case "month":
+		since = localMonthStart(now)
 	case "custom":
 		parsed, err := parseSince(filters.Since, now)
 		if err != nil {
@@ -646,6 +834,15 @@ func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 	spec.dir = dir
 	spec.pageSize = pageSize
 	spec.page = page
+	// Trend metric choice: "tokens" (default) or "cost" (requires --cost).
+	trend := q.Get("trend")
+	if trend != "cost" {
+		trend = "tokens"
+	}
+	if trend == "cost" && !ws.opts.cost {
+		trend = "tokens" // cost trend is meaningless without pricing
+	}
+	spec.trend = trend
 	// Prices, price provenance, cost and budget are finalized per request by
 	// prepareOptions so a long-running server refreshes prices according to
 	// the cache policy and surfaces pricing warnings in each report.
@@ -653,6 +850,7 @@ func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 		Session:         filters.Session,
 		RootsOnly:       filters.Roots,
 		Project:         filters.Project,
+		Model:           filters.Model,
 		TitleQuery:      filters.Title,
 		IncludeArchived: filters.Archived,
 		Since:           since,
@@ -722,8 +920,15 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		ThemeMeta:      themeMeta(theme),
 		ThemeAttr:      themeAttr(theme),
 		Path:           r.URL.RequestURI(),
+		PeriodLabel:    periodLabel(spec.filters),
+		TrendMetric:    spec.trend,
 	}
+	base.PeriodLinks = buildPeriodLinks(base)
+	base.ActiveFilters = buildActiveFilters(base)
 	if spec.err != nil {
+		// Show the form with the error and open the advanced panel so the
+		// user can correct the conflicting input directly.
+		base.AdvancedOpen = true
 		base.Error = spec.err.Error()
 		ws.render(w, http.StatusBadRequest, "index.html", base)
 		return
@@ -751,6 +956,11 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	data.Recorder = makeRecorderBanner(ws, historyInfo)
 	trend := ws.buildTrend(report, spec, sessions, snapshots, historyInfo, now)
 	data.Trend = trend.columns
+	data.TrendTable = trend.table
+	data.TrendMetric = spec.trend
+	if data.TrendMetric == "" {
+		data.TrendMetric = "tokens"
+	}
 	data.Warnings = appendUniqueWarnings(data.Warnings, trend.warnings)
 	data.Notices = appendUniqueWarnings(data.Notices, trend.notices)
 	if trend.fromHistory {
@@ -759,6 +969,11 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 			data.CardsNote = "Summary cards show live cumulative counters; the trend below uses recorded deltas."
 		}
 	}
+	// Ranked breakdowns with filtered drill-down links.
+	data.TopProjects, data.TopModels = buildBreakdowns(report, data)
+	data.HasInsights = len(data.TopProjects) > 0 || len(data.TopModels) > 0
+	// Open the advanced filters panel when it carries a validation error.
+	data.AdvancedOpen = spec.err != nil
 	data.Theme = theme
 	data.ThemeMeta = themeMeta(theme)
 	data.ThemeAttr = themeAttr(theme)
@@ -941,13 +1156,20 @@ func buildIndexData(report Report, spec requestSpec, now time.Time) indexData {
 		TrendNote:       "By each session's last-active day; counters are cumulative over session lifetime.",
 	}
 
-	summary := report.Summary
-	data.Cards = []card{
-		{Label: "Sessions", Value: strconv.Itoa(summary.Sessions), Sub: fmt.Sprintf("%d root, %d subagent", summary.RootSessions, summary.ChildSessions)},
-		{Label: "Total tokens", Value: formatInt(summary.TotalTokens)},
-		{Label: "Input tokens", Value: formatInt(summary.InputTokens)},
-		{Label: "Output tokens", Value: formatInt(summary.OutputTokens)},
+	// Header hierarchy labels: active period, live/recorded basis, last sample.
+	data.PeriodLabel = periodLabel(spec.filters)
+	data.BasisLabel = "Live cumulative counters"
+	if report.History != nil && report.History.RecordedDeltas {
+		data.BasisLabel = "Recorded deltas"
 	}
+	if report.History != nil && report.History.LatestAt != nil {
+		data.LastSampleLabel = report.History.LatestAt.Local().Format("2006-01-02 15:04 MST")
+	}
+	data.PriceSourceFull = report.PriceSource
+	data.PeriodLinks = buildPeriodLinks(data)
+	data.ActiveFilters = buildActiveFilters(data)
+
+	summary := report.Summary
 	cachedSub := ""
 	if summary.InputTokens > 0 {
 		cachedSub = fmt.Sprintf("%.1f%% cache hit rate", summary.CacheHitRate*100)
@@ -958,13 +1180,60 @@ func buildIndexData(report Report, spec requestSpec, now time.Time) indexData {
 		contextValue = "-"
 		contextSub = "not stored in history"
 	}
-	data.Cards = append(data.Cards,
-		card{Label: "Cached input", Value: formatInt(summary.CachedInputTokens), Sub: cachedSub},
-		card{Label: "Context tokens", Value: contextValue, Sub: contextSub},
-	)
+	// Four primary metrics answer the most important question first. With
+	// pricing: estimated spend, budget remaining, total tokens, cache hit rate.
+	// Without cost data: total tokens, sessions, cache hit rate, input tokens.
+	// Input/output split, cached tokens, root/subagent counts and context move
+	// to secondary details. A blank amount never implies $0.
+	var primary, secondary []card
 	if report.CostEnabled {
-		data.Cards = append(data.Cards, card{Label: "Estimated cost", Value: fmt.Sprintf("$%.2f", summary.CostUSD), Sub: report.PriceSource})
+		spendSub := report.PriceSource
+		if report.LifetimeBasis {
+			spendSub = "lifetime counters · " + report.PriceSource
+		}
+		primary = append(primary,
+			card{Label: "Estimated spend", Value: fmt.Sprintf("$%.2f", summary.CostUSD), Sub: spendSub},
+			card{Label: "Total tokens", Value: formatInt(summary.TotalTokens)},
+		)
+		if report.Budget != nil && report.Budget.Status == "ok" {
+			primary = append(primary, card{Label: "Budget remaining", Value: fmt.Sprintf("$%.2f", report.Budget.Remaining), Sub: fmt.Sprintf("of $%.2f", report.Budget.Budget)})
+		} else if report.Budget != nil && report.Budget.Status == "over" {
+			primary = append(primary, card{Label: "Over budget by", Value: fmt.Sprintf("$%.2f", report.Budget.Spent-report.Budget.Budget), Sub: fmt.Sprintf("limit $%.2f", report.Budget.Budget)})
+		} else {
+			primary = append(primary, card{Label: "Sessions", Value: strconv.Itoa(summary.Sessions), Sub: fmt.Sprintf("%d root, %d subagent", summary.RootSessions, summary.ChildSessions)})
+		}
+		if summary.InputTokens > 0 {
+			primary = append(primary, card{Label: "Cache hit rate", Value: fmt.Sprintf("%.1f%%", summary.CacheHitRate*100), Sub: formatInt(summary.CachedInputTokens) + " cached"})
+		} else {
+			primary = append(primary, card{Label: "Cache hit rate", Value: "–", Sub: "no input tokens"})
+		}
+		secondary = append(secondary,
+			card{Label: "Sessions", Value: strconv.Itoa(summary.Sessions), Sub: fmt.Sprintf("%d root, %d subagent", summary.RootSessions, summary.ChildSessions)},
+			card{Label: "Input tokens", Value: formatInt(summary.InputTokens)},
+			card{Label: "Output tokens", Value: formatInt(summary.OutputTokens)},
+			card{Label: "Cached input", Value: formatInt(summary.CachedInputTokens), Sub: cachedSub},
+			card{Label: "Context tokens", Value: contextValue, Sub: contextSub},
+		)
+	} else {
+		primary = append(primary,
+			card{Label: "Total tokens", Value: formatInt(summary.TotalTokens)},
+			card{Label: "Sessions", Value: strconv.Itoa(summary.Sessions), Sub: fmt.Sprintf("%d root, %d subagent", summary.RootSessions, summary.ChildSessions)},
+		)
+		if summary.InputTokens > 0 {
+			primary = append(primary, card{Label: "Cache hit rate", Value: fmt.Sprintf("%.1f%%", summary.CacheHitRate*100), Sub: formatInt(summary.CachedInputTokens) + " cached"})
+		} else {
+			primary = append(primary, card{Label: "Cache hit rate", Value: "–", Sub: "no input tokens"})
+		}
+		primary = append(primary, card{Label: "Input tokens", Value: formatInt(summary.InputTokens)})
+		secondary = append(secondary,
+			card{Label: "Output tokens", Value: formatInt(summary.OutputTokens)},
+			card{Label: "Cached input", Value: formatInt(summary.CachedInputTokens), Sub: cachedSub},
+			card{Label: "Context tokens", Value: contextValue, Sub: contextSub},
+		)
 	}
+	data.PrimaryCards = primary
+	data.SecondaryCards = secondary
+	data.Cards = append(append([]card(nil), primary...), secondary...)
 
 	if data.Grouping {
 		data.GroupLabel = map[string]string{"model": "Model", "project": "Project", "day": "Day"}[report.Scope.GroupBy]
@@ -991,6 +1260,71 @@ func buildIndexData(report Report, spec requestSpec, now time.Time) indexData {
 		data.Sessions = buildSessionRows(report, spec.rawQuery, rows)
 	}
 	return data
+}
+
+// buildBreakdowns ranks the leading projects and models for the insights
+// section, each with a filtered drill-down link. Ranking is by estimated cost
+// when pricing is enabled, otherwise by token volume; shares are of the
+// selected total. Inferred (inherited) models stay visibly marked.
+func buildBreakdowns(report Report, d indexData) (projects, models []breakdownLink) {
+	if len(report.Sessions) == 0 {
+		return nil, nil
+	}
+	const limit = 5
+	build := func(groupBy, filterKey string) []breakdownLink {
+		groups := buildGroups(report.Sessions, groupBy)
+		// Rank by cost when enabled, else by tokens; deterministic tie-break.
+		sort.Slice(groups, func(i, j int) bool {
+			if report.CostEnabled && groups[i].CostUSD != groups[j].CostUSD {
+				return groups[i].CostUSD > groups[j].CostUSD
+			}
+			if groups[i].Usage.TotalTokens != groups[j].Usage.TotalTokens {
+				return groups[i].Usage.TotalTokens > groups[j].Usage.TotalTokens
+			}
+			return groups[i].Key < groups[j].Key
+		})
+		inferred := make(map[string]bool)
+		for _, s := range report.Sessions {
+			if s.ModelInherited {
+				inferred[s.Model] = true
+			}
+		}
+		var out []breakdownLink
+		for _, g := range groups {
+			if len(out) >= limit {
+				break
+			}
+			if g.Key == "(unknown)" || g.Key == "" {
+				continue
+			}
+			var value, share string
+			if report.CostEnabled {
+				value = fmt.Sprintf("$%.2f", g.CostUSD)
+				if report.Summary.CostUSD > 0 {
+					share = fmt.Sprintf("%.0f%%", 100*g.CostUSD/report.Summary.CostUSD)
+				}
+			} else {
+				value = formatCompact(g.Usage.TotalTokens) + " tok"
+				if report.Summary.TotalTokens > 0 {
+					share = fmt.Sprintf("%.0f%%", 100*float64(g.Usage.TotalTokens)/float64(report.Summary.TotalTokens))
+				}
+			}
+			key := g.Key
+			if groupBy == "model" && inferred[g.Key] {
+				key += " (inferred)"
+			}
+			out = append(out, breakdownLink{
+				Key:   key,
+				Value: value,
+				Share: share,
+				URL:   d.filterURL(filterKey, g.Key),
+			})
+		}
+		return out
+	}
+	projects = build("project", "project")
+	models = build("model", "model")
+	return projects, models
 }
 
 func buildSessionRows(report Report, rawQuery string, list []Session) []sessionRow {
@@ -1245,6 +1579,7 @@ func buildPager(spec requestSpec, page, pages, total int) *pagerInfo {
 
 type trendResult struct {
 	columns     []trendCol
+	table       []trendTableRow
 	warnings    []string
 	notices     []string
 	fromHistory bool
@@ -1254,11 +1589,15 @@ type trendResult struct {
 // servers use recorded deltas; warnings and informational notices stay
 // separate so expected coverage limits do not trigger strict mode.
 func (ws *webServer) buildTrend(main Report, spec requestSpec, sessions []Session, snapshots []historySnapshot, info HistoryInfo, now time.Time) trendResult {
+	metric := spec.trend
+	if metric == "" {
+		metric = "tokens"
+	}
 	if spec.filters.Group == "day" {
 		if ws.opts.history && len(snapshots) >= 2 && main.History != nil && main.History.RecordedDeltas {
-			return trendResult{columns: buildTrendCols(main), fromHistory: true}
+			return trendResult{columns: buildTrendCols(main, metric), table: buildTrendTable(main, metric), fromHistory: true}
 		}
-		return trendResult{columns: buildTrendCols(main)}
+		return trendResult{columns: buildTrendCols(main, metric), table: buildTrendTable(main, metric)}
 	}
 	options := spec.options
 	options.GroupBy = "day"
@@ -1269,7 +1608,7 @@ func (ws *webServer) buildTrend(main Report, spec requestSpec, sessions []Sessio
 		if len(snapshots) >= 2 {
 			trendReport, err := buildHistoryReport(ws.opts.vibeHome, sessions, snapshots, spec.filters.Delta, info, nil, options, now)
 			if err == nil {
-				return trendResult{columns: buildTrendCols(trendReport), warnings: trendReport.Warnings, notices: trendReport.Notices, fromHistory: true}
+				return trendResult{columns: buildTrendCols(trendReport, metric), table: buildTrendTable(trendReport, metric), warnings: trendReport.Warnings, notices: trendReport.Notices, fromHistory: true}
 			}
 			return trendResult{warnings: []string{fmt.Sprintf("history trend unavailable: %v", err)}}
 		}
@@ -1277,22 +1616,36 @@ func (ws *webServer) buildTrend(main Report, spec requestSpec, sessions []Sessio
 		if err != nil {
 			return trendResult{notices: []string{historyBaselineNotice(info)}}
 		}
-		return trendResult{columns: buildTrendCols(trendReport), notices: []string{historyBaselineNotice(info)}}
+		return trendResult{columns: buildTrendCols(trendReport, metric), table: buildTrendTable(trendReport, metric), notices: []string{historyBaselineNotice(info)}}
 	}
 	trendReport, err := buildReport(ws.opts.vibeHome, sessions, nil, options, now)
 	if err != nil {
 		return trendResult{}
 	}
-	return trendResult{columns: buildTrendCols(trendReport)}
+	return trendResult{columns: buildTrendCols(trendReport, metric), table: buildTrendTable(trendReport, metric)}
 }
 
-func buildTrendCols(report Report) []trendCol {
+// trendValue extracts the per-day value for the chosen metric and reports
+// whether the day has measured data (distinct from a measured zero).
+func trendValue(g Group, metric string) (value float64, text, short string, measured bool) {
+	if metric == "cost" {
+		// Cost is only meaningful when pricing is enabled; a zero cost with
+		// tokens present is a measured zero, not missing data.
+		measured = g.Usage.TotalTokens > 0 || g.CostUSD != 0
+		return g.CostUSD, fmt.Sprintf("$%.2f", g.CostUSD), fmt.Sprintf("$%.2f", g.CostUSD), measured
+	}
+	measured = g.Usage.TotalTokens > 0
+	return float64(g.Usage.TotalTokens), formatInt(g.Usage.TotalTokens), formatCompact(g.Usage.TotalTokens), measured
+}
+
+func buildTrendCols(report Report, metric string) []trendCol {
 	groups := append([]Group(nil), report.Groups...)
 	sort.Slice(groups, func(i, j int) bool { return groups[i].Key < groups[j].Key })
-	var max int64
+	var max float64
 	for _, g := range groups {
-		if g.Usage.TotalTokens > max {
-			max = g.Usage.TotalTokens
+		v, _, _, _ := trendValue(g, metric)
+		if v > max {
+			max = v
 		}
 	}
 	cols := make([]trendCol, 0, len(groups))
@@ -1300,22 +1653,45 @@ func buildTrendCols(report Report) []trendCol {
 		if g.Key == "(unknown)" {
 			continue // undated sessions have no place on a day axis
 		}
+		v, text, short, measured := trendValue(g, metric)
 		pct := 0.0
-		if max > 0 && g.Usage.TotalTokens > 0 {
-			pct = 100 * float64(g.Usage.TotalTokens) / float64(max)
+		if max > 0 && v > 0 {
+			pct = 100 * v / max
 			if pct < 2 {
 				pct = 2 // keep tiny days visible
 			}
 		}
+		if !measured {
+			short = "–" // missing data, distinct from a measured zero
+		}
 		cols = append(cols, trendCol{
 			Day:        g.Key,
 			DayShort:   dayShort(g.Key),
-			Total:      formatInt(g.Usage.TotalTokens),
-			TotalShort: formatCompact(g.Usage.TotalTokens),
+			Total:      text,
+			TotalShort: short,
 			BarStyle:   template.CSS(fmt.Sprintf("height:%.1f%%", pct)),
 		})
 	}
 	return cols
+}
+
+// buildTrendTable mirrors the trend chart as an accessible data table so the
+// values are available to screen readers and when CSS bars are unavailable.
+func buildTrendTable(report Report, metric string) []trendTableRow {
+	groups := append([]Group(nil), report.Groups...)
+	sort.Slice(groups, func(i, j int) bool { return groups[i].Key < groups[j].Key })
+	rows := make([]trendTableRow, 0, len(groups))
+	for _, g := range groups {
+		if g.Key == "(unknown)" {
+			continue
+		}
+		_, text, _, measured := trendValue(g, metric)
+		if !measured {
+			text = "no data"
+		}
+		rows = append(rows, trendTableRow{Day: g.Key, Value: text})
+	}
+	return rows
 }
 
 func dayShort(key string) string {

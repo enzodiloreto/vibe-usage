@@ -595,6 +595,12 @@ func localMidnight(now time.Time) time.Time {
 	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.Local)
 }
 
+// localMonthStart returns local midnight on the first day of now's month.
+func localMonthStart(now time.Time) time.Time {
+	local := now.Local()
+	return time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, time.Local)
+}
+
 func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 	cache := sessionCache{}
 	var prevState *deltaState

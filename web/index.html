@@ -6,8 +6,18 @@
   <header>
     <div>
       <h1>vibe-usage</h1>
-      <p class="meta">Generated {{.GeneratedAt}} &middot; {{.VibeHome}}{{if .Scope}} &middot; {{.Scope}}{{end}}</p>
+      <p class="meta header-status">
+        <strong>{{.PeriodLabel}}</strong> &middot; {{.BasisLabel}}
+        {{if .LastSampleLabel}} &middot; last sample {{.LastSampleLabel}}{{end}}
+        &middot; generated {{.GeneratedAt}}
+      </p>
       {{if .HistorySummary}}<p class="meta">History: {{.HistorySummary}}</p>{{end}}
+      {{if .Scope}}<p class="meta">{{.Scope}}</p>{{end}}
+      <details class="header-details">
+        <summary>Paths &amp; sources</summary>
+        <p class="meta">Vibe home: {{.VibeHome}}</p>
+        {{if .PriceSourceFull}}<p class="meta">Prices: {{.PriceSourceFull}}</p>{{end}}
+      </details>
     </div>
     {{template "themeform" .}}
   </header>
@@ -15,6 +25,11 @@
     {{if .Error}}
     <section class="error" role="alert"><strong>Error:</strong> {{.Error}}</section>
     {{end}}
+
+    <nav class="period-nav" aria-label="Quick periods">
+      {{range .PeriodLinks}}<a href="{{.URL}}"{{if .Active}} class="active" aria-current="page"{{end}}>{{.Label}}</a>{{end}}
+    </nav>
+
     <form class="filters" method="get" action="/">
       <label>Session
         <input type="search" name="session" value="{{.Filters.Session}}" placeholder="ID or prefix">
@@ -30,48 +45,65 @@
           <option value=""{{if eq .Filters.Period ""}} selected{{end}}>All time</option>
           <option value="today"{{if eq .Filters.Period "today"}} selected{{end}}>Today</option>
           <option value="week"{{if eq .Filters.Period "week"}} selected{{end}}>Last 7 days</option>
+          <option value="month"{{if eq .Filters.Period "month"}} selected{{end}}>This month</option>
           <option value="custom"{{if eq .Filters.Period "custom"}} selected{{end}}>Custom since</option>
         </select>
       </label>
-      <label>Custom since
-        <input type="text" name="since" value="{{.Filters.Since}}" placeholder="72h, 2026-01-02, RFC3339" aria-describedby="since-help">
-        <span id="since-help" class="meta">Duration, local date, or RFC3339 timestamp. Used with Custom since.</span>
-      </label>
-      <label>Group by
-        <select name="group">
-          <option value=""{{if eq .Filters.Group ""}} selected{{end}}>Sessions</option>
-          <option value="model"{{if eq .Filters.Group "model"}} selected{{end}}>Model</option>
-          <option value="project"{{if eq .Filters.Group "project"}} selected{{end}}>Project</option>
-          <option value="day"{{if eq .Filters.Group "day"}} selected{{end}}>Day</option>
-        </select>
-      </label>
-      <label>Per page
-        <input type="number" name="top" min="0" value="{{.Filters.Top}}" title="Rows per page; 0 shows all">
-      </label>
-      <label>Refresh
-        <select name="refresh">
-          <option value="0"{{if eq .Filters.Refresh "0"}} selected{{end}}>Off</option>
-          <option value="15"{{if eq .Filters.Refresh "15"}} selected{{end}}>15s</option>
-          <option value="30"{{if eq .Filters.Refresh "30"}} selected{{end}}>30s</option>
-          <option value="60"{{if eq .Filters.Refresh "60"}} selected{{end}}>60s</option>
-        </select>
-      </label>
-      {{if .HistoryEnabled}}<label class="check"><input type="checkbox" name="delta" value="1"{{if .Filters.Delta}} checked{{end}}> Latest recorded delta</label>{{end}}
-      <label class="check"><input type="checkbox" name="roots" value="1"{{if .Filters.Roots}} checked{{end}}> Roots only</label>
-      <label class="check"><input type="checkbox" name="archived" value="1"{{if .Filters.Archived}} checked{{end}}> Archived</label>
       <button type="submit">Apply</button>
       <a href="/" class="reset">Reset</a>
+      <details class="advanced"{{if .AdvancedOpen}} open{{end}}>
+        <summary>Advanced filters</summary>
+        <div class="advanced-grid">
+          <label>Custom since
+            <input type="text" name="since" value="{{.Filters.Since}}" placeholder="72h, 2026-01-02, RFC3339" aria-describedby="since-help">
+            <span id="since-help" class="meta">Duration, local date, or RFC3339 timestamp. Used with Custom since.</span>
+          </label>
+          <label>Model
+            <input type="search" name="model" value="{{.Filters.Model}}" placeholder="exact model ID">
+          </label>
+          <label>Group by
+            <select name="group">
+              <option value=""{{if eq .Filters.Group ""}} selected{{end}}>Sessions</option>
+              <option value="model"{{if eq .Filters.Group "model"}} selected{{end}}>Model</option>
+              <option value="project"{{if eq .Filters.Group "project"}} selected{{end}}>Project</option>
+              <option value="day"{{if eq .Filters.Group "day"}} selected{{end}}>Day</option>
+            </select>
+          </label>
+          <label>Per page
+            <input type="number" name="top" min="0" value="{{.Filters.Top}}" title="Rows per page; 0 shows all">
+          </label>
+          <label>Refresh
+            <select name="refresh">
+              <option value="0"{{if eq .Filters.Refresh "0"}} selected{{end}}>Off</option>
+              <option value="15"{{if eq .Filters.Refresh "15"}} selected{{end}}>15s</option>
+              <option value="30"{{if eq .Filters.Refresh "30"}} selected{{end}}>30s</option>
+              <option value="60"{{if eq .Filters.Refresh "60"}} selected{{end}}>60s</option>
+            </select>
+          </label>
+          {{if .HistoryEnabled}}<label class="check"><input type="checkbox" name="delta" value="1"{{if .Filters.Delta}} checked{{end}}> Latest recorded delta</label>{{end}}
+          <label class="check"><input type="checkbox" name="roots" value="1"{{if .Filters.Roots}} checked{{end}}> Roots only</label>
+          <label class="check"><input type="checkbox" name="archived" value="1"{{if .Filters.Archived}} checked{{end}}> Archived</label>
+        </div>
+      </details>
     </form>
+
+    {{if .ActiveFilters}}
+    <nav class="active-filters" aria-label="Active filters">
+      <span class="meta">Active:</span>
+      {{range .ActiveFilters}}<a class="filter-chip" href="{{.RemoveURL}}" title="Remove this filter">{{.Label}} <span aria-hidden="true">&times;</span></a>{{end}}
+    </nav>
+    {{end}}
+
     {{if not .Error}}
       {{if .Recorder}}
-      <section class="recorder {{.Recorder.Class}}" role="status" aria-label="Recorder status">
-        <strong>{{.Recorder.Title}}</strong>
+      <details class="recorder {{.Recorder.Class}}"{{if ne .Recorder.Class "recorder-ready"}} open{{end}}>
+        <summary role="status" aria-label="Recorder status"><strong>{{.Recorder.Title}}</strong></summary>
         <p>{{.Recorder.Detail}}</p>
-      </section>
+      </details>
       {{end}}
-      {{if .Cards}}
-      <section class="cards" aria-label="Summary">
-        {{range .Cards}}
+      {{if .PrimaryCards}}
+      <section class="cards primary" aria-label="Key metrics">
+        {{range .PrimaryCards}}
         <div class="card">
           <span class="label">{{.Label}}</span>
           <span class="value">{{.Value}}</span>
@@ -79,6 +111,20 @@
         </div>
         {{end}}
       </section>
+      {{end}}
+      {{if .SecondaryCards}}
+      <details class="secondary-details">
+        <summary>More metrics</summary>
+        <section class="cards secondary" aria-label="Additional metrics">
+          {{range .SecondaryCards}}
+          <div class="card">
+            <span class="label">{{.Label}}</span>
+            <span class="value">{{.Value}}</span>
+            {{if .Sub}}<span class="sub">{{.Sub}}</span>{{end}}
+          </div>
+          {{end}}
+        </section>
+      </details>
       {{end}}
       {{if .CardsNote}}<p class="meta">{{.CardsNote}}</p>{{end}}
       {{if .Budget}}
@@ -107,18 +153,60 @@
         <span>Export: <a href="{{.ExportURL "csv"}}">CSV</a> &middot; <a href="{{.ExportURL "json"}}">JSON</a></span>
       </div>
       {{if .Trend}}
-      <section class="trend-section" aria-label="Daily token trend">
+      <section class="trend-section" aria-label="Daily trend">
         <h2>Daily trend</h2>
+        <nav class="trend-metrics" aria-label="Trend metric">
+          <a href="{{.TrendMetricURL "tokens"}}"{{if .TrendMetricActive "tokens"}} class="active" aria-current="true"{{end}}>Tokens</a>
+          {{if .CostEnabled}}<a href="{{.TrendMetricURL "cost"}}"{{if .TrendMetricActive "cost"}} class="active" aria-current="true"{{end}}>Estimated cost</a>{{end}}
+        </nav>
         <div class="trend">
           {{range .Trend}}
-          <div class="trend-col" title="{{.Day}}: {{.Total}} tokens">
+          <div class="trend-col" title="{{.Day}}: {{.Total}}">
             <span class="trend-value">{{.TotalShort}}</span>
             <div class="trend-bar-wrap"><div class="trend-bar" style="{{.BarStyle}}"></div></div>
             <span class="trend-day">{{.DayShort}}</span>
           </div>
           {{end}}
         </div>
+        {{if .TrendTable}}
+        <details class="trend-table-details">
+          <summary>Trend data table</summary>
+          <div class="table-wrap">
+            <table>
+              <caption>Daily {{if eq .TrendMetric "cost"}}estimated cost{{else}}tokens{{end}} behind the chart</caption>
+              <thead><tr><th scope="col">Day</th><th scope="col" class="num">{{if eq .TrendMetric "cost"}}Cost{{else}}Tokens{{end}}</th></tr></thead>
+              <tbody>
+                {{range .TrendTable}}<tr><td>{{.Day}}</td><td class="num">{{.Value}}</td></tr>{{end}}
+              </tbody>
+            </table>
+          </div>
+        </details>
+        {{end}}
         <p class="meta">{{.TrendNote}}</p>
+      </section>
+      {{end}}
+      {{if .HasInsights}}
+      <section class="breakdowns" aria-label="Leading projects and models">
+        <h2>Leading projects &amp; models</h2>
+        <div class="breakdown-cols">
+          {{if .TopProjects}}
+          <div>
+            <h3>Projects</h3>
+            <ol class="breakdown-list">
+              {{range .TopProjects}}<li><a href="{{.URL}}">{{.Key}}</a> <span class="num">{{.Value}}</span>{{if .Share}} <span class="meta">{{.Share}}</span>{{end}}</li>{{end}}
+            </ol>
+          </div>
+          {{end}}
+          {{if .TopModels}}
+          <div>
+            <h3>Models</h3>
+            <ol class="breakdown-list">
+              {{range .TopModels}}<li><a href="{{.URL}}">{{.Key}}</a> <span class="num">{{.Value}}</span>{{if .Share}} <span class="meta">{{.Share}}</span>{{end}}</li>{{end}}
+            </ol>
+          </div>
+          {{end}}
+        </div>
+        <p class="meta">Select a row to drill into that project or model. Shares are of the selected total; estimates keep their assumptions close.</p>
       </section>
       {{end}}
       {{if .Grouping}}

@@ -140,11 +140,16 @@ func TestWebSort(t *testing.T) {
 	}
 }
 
+// assertOrder verifies the session table's row order. It searches for the row
+// detail links (/session/<id>) rather than bare IDs, because the breakdowns
+// section legitimately lists project paths that contain the same substrings
+// earlier in the page; the row-link hrefs are unique to the session table, so
+// this asserts exactly the table ordering it intends.
 func assertOrder(t *testing.T, body string, first, second, third string) {
 	t.Helper()
-	i1 := strings.Index(body, first)
-	i2 := strings.Index(body, second)
-	i3 := strings.Index(body, third)
+	i1 := strings.Index(body, "/session/"+first)
+	i2 := strings.Index(body, "/session/"+second)
+	i3 := strings.Index(body, "/session/"+third)
 	if i1 == -1 || i2 == -1 || i3 == -1 {
 		t.Fatalf("missing sessions in body (want %s, %s, %s)", first, second, third)
 	}
