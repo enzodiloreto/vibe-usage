@@ -20,7 +20,7 @@ import (
 // is a cache, never a source of truth.
 
 const (
-	historyIndexVersion = 1
+	historyIndexVersion = 2
 	// maxIndexedAnchors bounds the remembered checkpoint offsets used to seek
 	// windowed reads without scanning the whole file.
 	maxIndexedAnchors = 256
@@ -46,6 +46,9 @@ type historyIndex struct {
 	AnchorSeq       int64         `json:"anchor_seq"`
 	DeltaChain      int           `json:"delta_chain"` // records after the anchor
 	Anchors         []anchorPoint `json:"anchors,omitempty"`
+	// MigratedFromDelta records whether any record was imported from the legacy
+	// delta state, so O(1) metadata reads can report it without a full scan.
+	MigratedFromDelta bool `json:"migrated_from_delta,omitempty"`
 }
 
 func historyIndexPath(historyPath string) string {
@@ -164,11 +167,17 @@ func rebuildHistoryIndex(historyPath string) (*historyIndex, map[string]Session,
 		if line.v2 != nil {
 			seq = line.v2.Seq
 			st.applyV2(line.v2)
+			if line.v2.MigratedFromDelta {
+				idx.MigratedFromDelta = true
+			}
 		} else if line.v1 != nil {
 			st.at = line.v1.RecordedAt
 			st.sessions = make(map[string]Session, len(line.v1.Sessions))
 			for _, s := range line.v1.Sessions {
 				st.sessions[s.ID] = s
+			}
+			if line.v1.MigratedFromDelta {
+				idx.MigratedFromDelta = true
 			}
 			seq = 0
 		}
@@ -300,6 +309,7 @@ func appendHistoryRecord(path, legacyPath string, sessions []Session, now time.T
 			idx.AnchorOffset = currentSize
 			idx.AnchorSeq = 1
 			idx.DeltaChain = 0
+			idx.MigratedFromDelta = true
 			idx.Anchors = appendAnchor(idx.Anchors, anchorPoint{Offset: currentSize, At: baseline.RecordedAt, Seq: 1})
 			currentSize += int64(len(data))
 			prev = make(map[string]Session, len(baseline.Sessions))
@@ -360,7 +370,7 @@ func appendHistoryRecord(path, legacyPath string, sessions []Session, now time.T
 
 // historyInfoFromIndex builds HistoryInfo from the sidecar metadata in O(1).
 func historyInfoFromIndex(path string, idx *historyIndex) HistoryInfo {
-	info := HistoryInfo{Path: path, Snapshots: idx.TotalRecords, BaselineOnly: idx.TotalRecords == 1}
+	info := HistoryInfo{Path: path, Snapshots: idx.TotalRecords, BaselineOnly: idx.TotalRecords == 1, MigratedFromDelta: idx.MigratedFromDelta}
 	if idx.TotalRecords > 0 {
 		first := idx.FirstRecordedAt
 		last := idx.LastRecordedAt

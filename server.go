@@ -865,7 +865,17 @@ func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 // loadSessionsForReport loads live sessions and reads, but never appends to,
 // the history timeline. CLI runs and --history --watch are the writers; web
 // requests are read-only so they cannot steal a CLI delta interval.
-func (ws *webServer) loadSessionsForReport() ([]Session, []historySnapshot, HistoryInfo, []string, error) {
+//
+// readSince bounds the history data read: when non-zero, only records after
+// readSince (plus a baseline at or before it) are reconstructed, so a narrow
+// period does not scan the whole archive. Headline metadata (total snapshot
+// count, first/last record time, migration flag) always reflects the full
+// archive via the O(1) sidecar index, so the recorder banner and History
+// summary stay accurate. Because the report layer decides whether history can
+// answer a period question from len(snapshots), a window too narrow to form
+// even one delta falls back to a full read whenever the archive holds two or
+// more records, preserving the unwindowed behavior exactly.
+func (ws *webServer) loadSessionsForReport(readSince time.Time) ([]Session, []historySnapshot, HistoryInfo, []string, error) {
 	sessions, warnings, err := loadSessions(ws.opts.vibeHome)
 	if err != nil {
 		return nil, nil, HistoryInfo{}, nil, err
@@ -881,12 +891,59 @@ func (ws *webServer) loadSessionsForReport() ([]Session, []historySnapshot, Hist
 		return nil, nil, HistoryInfo{}, nil, fmt.Errorf("resolve history path: %w", err)
 	}
 	absolutePath = filepath.Clean(absolutePath)
-	snapshots, historyWarnings, err := readHistorySnapshots(absolutePath)
+
+	// Headline metadata in O(1) from the sidecar index, reflecting the full
+	// archive even when the data read below is windowed.
+	info, err := readHistoryMeta(absolutePath)
 	if err != nil {
 		return nil, nil, HistoryInfo{}, nil, err
 	}
+
+	snapshots, historyWarnings, err := readHistoryTimeline(absolutePath, readSince)
+	if err != nil {
+		return nil, nil, HistoryInfo{}, nil, err
+	}
+	if !readSince.IsZero() && info.Snapshots >= 2 && len(snapshots) < 2 {
+		// The window is too narrow to form a single delta even though the
+		// archive can answer period questions; read fully so the report layer's
+		// len-based usability decision matches an unwindowed read.
+		snapshots, historyWarnings, err = readHistoryTimeline(absolutePath, time.Time{})
+		if err != nil {
+			return nil, nil, HistoryInfo{}, nil, err
+		}
+	}
 	warnings = append(warnings, historyWarnings...)
-	return sessions, snapshots, makeHistoryInfo(absolutePath, snapshots), warnings, nil
+	return sessions, snapshots, info, warnings, nil
+}
+
+// readSinceForIndex computes the earliest history timestamp the index page
+// needs so one windowed read serves the report, trend, comparison, and
+// forecast without scanning the whole archive. It returns the zero time (a
+// full read) for the delta view, which needs the latest record pair, and for
+// all-time reports, which total the entire archive.
+func (ws *webServer) readSinceForIndex(spec *requestSpec, now time.Time) time.Time {
+	if spec.filters.Delta {
+		return time.Time{}
+	}
+	since := spec.options.Since
+	if since.IsZero() {
+		return time.Time{}
+	}
+	earliest := since
+	// The equivalent-window comparison also needs the previous window.
+	if kind, ok := CompareKindForPeriod(spec.filters.Period); ok {
+		if prev := PreviousWindowStart(kind, now); prev.Before(earliest) {
+			earliest = prev
+		}
+	}
+	// The forecast's month-to-date needs records back to the start of the month.
+	if ws.opts.cost {
+		monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+		if monthStart.Before(earliest) {
+			earliest = monthStart
+		}
+	}
+	return earliest
 }
 
 func appendUniqueWarnings(groups ...[]string) []string {
@@ -936,7 +993,7 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	priceWarnings := ws.prepareOptions(&spec, now)
-	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport()
+	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport(ws.readSinceForIndex(&spec, now))
 	if err != nil {
 		base.Error = err.Error()
 		ws.render(w, http.StatusInternalServerError, "index.html", base)
@@ -1026,7 +1083,7 @@ func (ws *webServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	priceWarnings := ws.prepareOptions(&spec, now)
-	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport()
+	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport(spec.options.Since)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1098,7 +1155,7 @@ func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {
 	spec.options.Top = 0
 	spec.options.Sort = ""
 	spec.options.Desc = false
-	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport()
+	sessions, snapshots, historyInfo, loadWarnings, err := ws.loadSessionsForReport(spec.options.Since)
 	if err != nil {
 		data.Error = err.Error()
 		ws.render(w, http.StatusInternalServerError, "session.html", data)
