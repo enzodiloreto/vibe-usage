@@ -27,10 +27,6 @@ func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
 	if opts.budget <= 0 {
 		return nil
 	}
-	basis := "live cumulative"
-	if report.History != nil && report.History.RecordedDeltas {
-		basis = "recorded delta"
-	}
 	// meter builds a banner with a native meter whose fill is capped at the
 	// limit; the exact text alternative always states spend, limit and overage.
 	meter := func(class, role, title, message string, spent, limit float64) *budgetBanner {
@@ -45,30 +41,11 @@ func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
 			MeterText:  fmt.Sprintf("$%.2f of $%.2f", spent, limit),
 		}
 	}
-	// Prefer the shared budget evaluation so the dashboard never implies a
-	// recorded-period budget was checked against lifetime counters. An
-	// unavailable budget shows its reason instead of a success or over banner.
-	if report.Budget != nil {
-		b := report.Budget
-		switch b.Status {
-		case "over":
-			return meter("budget-over", "alert", "Over budget",
-				fmt.Sprintf("%s view: estimated cost $%.2f exceeds the $%.2f budget by $%.2f.", basis, b.Spent, b.Budget, b.Spent-b.Budget),
-				b.Spent, b.Budget)
-		case "ok":
-			return meter("budget-ok", "status", "Within budget",
-				fmt.Sprintf("%s view: estimated cost $%.2f of the $%.2f budget; $%.2f remaining.", basis, b.Spent, b.Budget, b.Remaining),
-				b.Spent, b.Budget)
-		default:
-			return &budgetBanner{
-				Class:   "budget-unknown",
-				Role:    "status",
-				Title:   "Budget status unavailable",
-				Message: b.Reason,
-			}
-		}
-	}
-	if !report.CostEnabled {
+	// The dashboard renders the one shared budget result computed for the
+	// report, so the banner, meter, summary cards and CLI can never disagree.
+	// An unavailable budget shows its reason instead of a success or over banner.
+	b := report.Budget
+	if b == nil {
 		return &budgetBanner{
 			Class:   "budget-unknown",
 			Role:    "status",
@@ -76,15 +53,51 @@ func makeBudgetBanner(report Report, opts cliOptions) *budgetBanner {
 			Message: "Budget requires --cost; no cost estimate is enabled for this view.",
 		}
 	}
-	cost := report.Summary.CostUSD
-	if moneyExceeds(cost, opts.budget) {
-		return meter("budget-over", "alert", "Over budget",
-			fmt.Sprintf("%s view: estimated cost $%.2f exceeds the $%.2f budget by $%.2f.", basis, cost, opts.budget, cost-opts.budget),
-			cost, opts.budget)
+	// Scope line: name the budget window so a calendar budget is never mistaken
+	// for the visible chart period.
+	scope := b.Scope
+	if b.Period != "" && b.Period != "report" {
+		scope = budgetPeriodLabel(b.Period) + ": " + scope
 	}
-	return meter("budget-ok", "status", "Within budget",
-		fmt.Sprintf("%s view: estimated cost $%.2f of the $%.2f budget; $%.2f remaining.", basis, cost, opts.budget, opts.budget-cost),
-		cost, opts.budget)
+	if b.ResetAt != nil && b.Period != "" && b.Period != "report" {
+		scope += "; resets " + b.ResetAt.Local().Format("2006-01-02 15:04 MST")
+	}
+	note := b.Note
+	if note != "" {
+		note = " " + note
+	}
+	switch b.Status {
+	case "over":
+		return meter("budget-over", "alert", "Over budget",
+			fmt.Sprintf("%s: observed spend $%.2f exceeds the $%.2f budget by $%.2f.%s", scope, b.Spent, b.Budget, b.Spent-b.Budget, note),
+			b.Spent, b.Budget)
+	case "ok":
+		return meter("budget-ok", "status", "Within budget",
+			fmt.Sprintf("%s: observed spend $%.2f of the $%.2f budget; $%.2f remaining.%s", scope, b.Spent, b.Budget, b.Remaining, note),
+			b.Spent, b.Budget)
+	default:
+		return &budgetBanner{
+			Class:   "budget-unknown",
+			Role:    "status",
+			Title:   "Budget status unavailable",
+			Message: b.Reason,
+		}
+	}
+}
+
+// budgetPeriodLabel returns a short human label for a fixed calendar budget
+// period, used to distinguish it from the visible report window.
+func budgetPeriodLabel(period string) string {
+	switch period {
+	case "day":
+		return "Daily budget"
+	case "week":
+		return "Weekly budget"
+	case "month":
+		return "Monthly budget"
+	default:
+		return "Budget"
+	}
 }
 
 // recorderBanner describes the history input. A known in-process recorder

@@ -52,6 +52,8 @@ type cliOptions struct {
 	refreshPrices    bool
 	configPath       string
 	budget           float64
+	budgetPeriod     string       // --budget-period: report|day|week|month (default report)
+	budgetRules      []BudgetRule // named budgets from the config file (C1)
 	includeArchived  bool
 	breakdown        bool
 	strict           bool
@@ -263,6 +265,7 @@ func registerFlags(flags *flag.FlagSet, opts *cliOptions, defaultHome string) {
 	flags.BoolVar(&opts.refreshPrices, "refresh-prices", false, "force an immediate Mistral price update (automatic when the cache is stale)")
 	flags.StringVar(&opts.configPath, "config", "", "config file with default flag values (default: <user config dir>/vibe-usage/config.json)")
 	flags.Float64Var(&opts.budget, "budget", 0, "exit with code 3 when the estimated cost exceeds this many USD (requires --cost)")
+	flags.StringVar(&opts.budgetPeriod, "budget-period", "report", "budget window: report (follow the report), day (local midnight), week (Monday), or month (first of month)")
 	flags.BoolVar(&opts.includeArchived, "include-archived", false, "include archived sessions (excluded by default)")
 	flags.BoolVar(&opts.breakdown, "breakdown", false, "print the context breakdown (system/tools/skills/conversation) after the report")
 	flags.BoolVar(&opts.strict, "strict", false, "exit non-zero on data warnings (informational notices do not fail)")
@@ -316,6 +319,14 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		fmt.Fprintln(stderr, "vibe-usage:", err)
 		return opts, err
 	}
+	// Named budget rules (C1) live in the config file's "budgets" array and are
+	// additive to the scalar --budget flag.
+	rules, err := loadBudgetRules(opts.configPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "vibe-usage:", err)
+		return opts, err
+	}
+	opts.budgetRules = rules
 	if opts.interval <= 0 {
 		fmt.Fprintln(stderr, "vibe-usage: --interval must be greater than zero")
 		return opts, errors.New("invalid interval")
@@ -380,6 +391,15 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	if opts.budget > 0 && !opts.cost {
 		fmt.Fprintln(stderr, "vibe-usage: --budget requires --cost")
 		return opts, errors.New("budget without cost")
+	}
+	switch opts.budgetPeriod {
+	case "", "report", "day", "week", "month":
+	default:
+		fmt.Fprintf(stderr, "vibe-usage: invalid --budget-period %q: use report, day, week, or month\n", opts.budgetPeriod)
+		return opts, errors.New("invalid budget-period")
+	}
+	if opts.budgetPeriod == "" {
+		opts.budgetPeriod = "report"
 	}
 	if opts.insights && !opts.cost {
 		fmt.Fprintln(stderr, "vibe-usage: --insights requires --cost")
@@ -743,6 +763,10 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 			PriceSource:     priceSource,
 			PriceProvenance: priceProv,
 			Budget:          opts.budget,
+			BudgetPeriod:    opts.budgetPeriod,
+			// A legacy delta is a measured interval only when a prior state
+			// file existed; the first run shows lifetime counters instead.
+			LegacyDeltaValid: opts.delta && !opts.history && prevState != nil,
 		}
 		if opts.history && opts.delta && len(snapshots) >= 2 {
 			since := snapshots[len(snapshots)-2].RecordedAt
@@ -755,12 +779,25 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 		report.Notices = append(report.Notices, historyNotices...)
 		report.Warnings = dedupeStrings(report.Warnings)
 		report.Notices = dedupeStrings(report.Notices)
+		// Named budget rules (C1): each keeps its own population and period,
+		// evaluated against the recorded timeline independently of the visible
+		// report window.
+		if len(opts.budgetRules) > 0 {
+			named := evalNamedBudgets(opts.budgetRules, sessions, snapshots, prices, now, opts.cost)
+			sortNamedBudgets(named)
+			report.NamedBudgets = named
+		}
 		// Opt-in expanded insights: derived locally from the report and the
 		// recorded timeline, never from an external service.
 		if opts.insights && opts.cost {
+			// Derived analytics use the report's non-time filters so a project,
+			// model, or session filter isolates the forecast and comparison to
+			// the same population as the totals (A1/A5).
 			var daily []dailySpend
+			var analyticsEvents []historyEvent
 			if opts.history && len(snapshots) >= 2 {
-				daily = dailyCostBuckets(snapshots, prices, now)
+				analyticsEvents = filteredAnalyticsEvents(sessions, snapshots, reportOptions, now)
+				daily = dailyCostBucketsFromEvents(snapshots, analyticsEvents, prices, now)
 			}
 			var dataAge time.Duration
 			if historyInfo.LatestAt != nil {
@@ -787,6 +824,7 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 				Budget:        opts.budget,
 				CompareKind:   kind,
 				SimulateModel: opts.simulateModel,
+				Events:        analyticsEvents,
 			})
 		}
 		if opts.strict && len(report.Warnings) > 0 {
@@ -834,6 +872,13 @@ func run(ctx context.Context, opts cliOptions, stdout, stderr io.Writer) error {
 		// only a baseline) never produces an over-budget exit.
 		if report.Budget != nil && report.Budget.Status == "over" {
 			return &budgetError{cost: report.Summary.CostUSD, budget: opts.budget}
+		}
+		// Named budget rules (C1): exit 3 when any enforceable active rule has
+		// genuinely exceeded its limit, after the complete report is emitted.
+		for _, nb := range report.NamedBudgets {
+			if nb.Status == "over" {
+				return &budgetError{cost: nb.Spent, budget: nb.Budget}
+			}
 		}
 		return nil
 	}
@@ -895,6 +940,9 @@ func printHuman(w io.Writer, report Report, showBreakdown bool) error {
 	}
 	if report.Budget != nil {
 		printBudgetStatus(w, report.Budget)
+	}
+	if len(report.NamedBudgets) > 0 {
+		fmt.Fprintln(w, namedBudgetSummary(report.NamedBudgets))
 	}
 	fmt.Fprintln(w)
 
@@ -978,10 +1026,29 @@ func printInsights(w io.Writer, ins *Insights) error {
 		fmt.Fprintf(w, "  What-if (%s -> %s): $%.2f -> $%.2f (difference $%.2f)\n", s.FromModel, s.ToModel, s.CurrentCostUSD, s.SimulatedCostUSD, s.DifferenceUSD)
 		fmt.Fprintf(w, "    %s\n", s.Assumptions)
 	}
+	if ins.RootCosts != nil && ins.RootCosts.TotalUSD > 0 {
+		fmt.Fprintf(w, "  Root/subagent costs: %s\n", ins.RootCosts.rootCostSummaryLine())
+		for _, root := range ins.RootCosts.Roots {
+			fmt.Fprintf(w, "    %s: direct $%.2f, inclusive $%.2f\n", root.ID, root.DirectCostUSD, root.InclusiveCostUSD)
+		}
+	}
+	if len(ins.Anomalies) > 0 {
+		fmt.Fprintln(w, "  Unusual daily spending:")
+		for _, a := range ins.Anomalies {
+			fmt.Fprintf(w, "    %s: $%.2f (expected ~$%.2f, +$%.2f) — %s\n", a.Date, a.MeasuredUSD, a.ExpectedMedianUSD, a.AbsoluteChangeUSD, a.Reason)
+		}
+	}
 	if ins.Forecast != nil {
 		if ins.Forecast.Status == "ok" {
-			fmt.Fprintf(w, "  Forecast: projected month $%.2f (MTD $%.2f, avg $%.2f/day over %d days; %s)\n",
-				ins.Forecast.ProjectedMonthUSD, ins.Forecast.MonthToDateUSD, ins.Forecast.AvgDailyUSD, ins.Forecast.EligibleDays, ins.Forecast.Method)
+			quality := ""
+			if ins.Forecast.Quality != "" {
+				quality = fmt.Sprintf("; quality %s", ins.Forecast.Quality)
+			}
+			fmt.Fprintf(w, "  Forecast: projected month $%.2f (MTD $%.2f, avg $%.2f/day over %d days%s; %s)\n",
+				ins.Forecast.ProjectedMonthUSD, ins.Forecast.MonthToDateUSD, ins.Forecast.AvgDailyUSD, ins.Forecast.EligibleDays, quality, ins.Forecast.Method)
+			if ins.Forecast.QualityReason != "" {
+				fmt.Fprintf(w, "    Quality: %s — %s\n", ins.Forecast.Quality, ins.Forecast.QualityReason)
+			}
 			if ins.Forecast.EstimatedTodayUSD > 0 {
 				fmt.Fprintf(w, "    Estimated spend today: $%.2f\n", ins.Forecast.EstimatedTodayUSD)
 			}
@@ -1005,15 +1072,28 @@ func formatDeltaPct(p *float64) string {
 }
 
 // printBudgetStatus writes the human-readable budget line. An unavailable
-// budget states the reason instead of implying the budget was checked.
+// budget states the reason instead of implying the budget was checked. Fixed
+// calendar budgets name their window and reset so the figure is never mistaken
+// for the visible report period; partial coverage is stated as a lower bound.
 func printBudgetStatus(w io.Writer, b *BudgetStatus) {
+	scope := b.Scope
+	if b.Period != "" && b.Period != "report" {
+		scope = budgetPeriodLabel(b.Period) + " (" + b.Period + "): " + scope
+		if b.ResetAt != nil {
+			scope += "; resets " + b.ResetAt.Local().Format("2006-01-02 15:04 MST")
+		}
+	}
+	note := ""
+	if b.Note != "" {
+		note = " — " + b.Note
+	}
 	switch b.Status {
 	case "over":
-		fmt.Fprintf(w, "Budget: OVER — estimated cost $%.2f exceeds the $%.2f budget by $%.2f (%s)\n",
-			b.Spent, b.Budget, b.Spent-b.Budget, b.Scope)
+		fmt.Fprintf(w, "Budget: OVER — observed spend $%.2f exceeds the $%.2f budget by $%.2f (%s)%s\n",
+			b.Spent, b.Budget, b.Spent-b.Budget, scope, note)
 	case "ok":
-		fmt.Fprintf(w, "Budget: within budget — $%.2f of $%.2f spent, $%.2f remaining (%s)\n",
-			b.Spent, b.Budget, b.Remaining, b.Scope)
+		fmt.Fprintf(w, "Budget: within budget — $%.2f of $%.2f spent, $%.2f remaining (%s)%s\n",
+			b.Spent, b.Budget, b.Remaining, scope, note)
 	default:
 		fmt.Fprintf(w, "Budget: unavailable — %s\n", b.Reason)
 	}

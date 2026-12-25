@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"time"
@@ -101,6 +102,11 @@ func parseHistoryLine(line []byte, offset int64) parsedHistoryLine {
 }
 
 // readHistoryLines reads and parses every complete JSONL line, surfacing
+// historyReadHook, when non-nil, observes the number of bytes read from a
+// history file. It exists for benchmark and test instrumentation to prove that
+// bounded reads skip an unrelated prefix (B1). Nil in production.
+var historyReadHook func(bytes int64)
+
 // malformed and oversized records as warnings while skipping them so one
 // damaged line neither discards usable history nor blocks future appends.
 func readHistoryLines(path string) ([]parsedHistoryLine, []string, error) {
@@ -112,13 +118,28 @@ func readHistoryLines(path string) ([]parsedHistoryLine, []string, error) {
 		return nil, nil, fmt.Errorf("read history %s: %w", path, err)
 	}
 	defer file.Close()
+	return readHistoryLinesFromFile(file, path, 0)
+}
 
+// readHistoryLinesFromFile reads and parses complete JSONL lines from the
+// current position of file, tracking absolute byte offsets from startOffset.
+// It is the shared core for full and seek-based bounded reads.
+func readHistoryLinesFromFile(file *os.File, path string, startOffset int64) ([]parsedHistoryLine, []string, error) {
 	var lines []parsedHistoryLine
 	var warnings []string
-	offset := int64(0)
+	offset := startOffset
 	reader := bufio.NewReaderSize(file, 64*1024)
 	for lineNumber := 1; ; lineNumber++ {
 		line, tooLong, readErr := readHistoryLogicalLine(reader)
+		if historyReadHook != nil {
+			historyReadHook(int64(len(line)))
+		}
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			// A non-EOF read failure (I/O error, unreadable middle record)
+			// must propagate: silently ending the scan here would truncate the
+			// timeline and could let maintenance rewrite away unread data (A4).
+			return nil, warnings, fmt.Errorf("read history %s at byte offset %d (record %d): %w; the source may be damaged — back it up and repair or restore before maintenance", path, offset, lineNumber, readErr)
+		}
 		if tooLong {
 			warnings = append(warnings, fmt.Sprintf("%s:%d: history record exceeds %d bytes and was skipped", path, lineNumber, historyMaxLineBytes))
 		} else {
@@ -134,7 +155,7 @@ func readHistoryLines(path string) ([]parsedHistoryLine, []string, error) {
 		}
 		offset += int64(len(line))
 		if readErr != nil {
-			break
+			break // io.EOF: clean end of the scan
 		}
 	}
 	return lines, warnings, nil

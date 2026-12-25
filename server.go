@@ -137,6 +137,7 @@ type filterValues struct {
 	Title    string
 	Period   string
 	Since    string
+	Until    string // optional exclusive upper bound (C3 day drill-down)
 	Delta    bool
 	Group    string
 	Top      string
@@ -467,7 +468,7 @@ type requestSpec struct {
 // to configure the server further (runServer) use this directly; tests use
 // newHandler for a ready-to-serve handler with fixed prices.
 func newWebServer(opts cliOptions, prices PriceTable, priceSource string) (*webServer, error) {
-	tmpl, err := template.ParseFS(webFS, "web/layout.html", "web/index.html", "web/session.html")
+	tmpl, err := template.ParseFS(webFS, "web/layout.html", "web/index.html", "web/session.html", "web/heatmap.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse web templates: %w", err)
 	}
@@ -485,6 +486,7 @@ func (ws *webServer) handler() http.Handler {
 	mux.HandleFunc("GET /{$}", ws.handleIndex)
 	mux.HandleFunc("GET /session/{id}", ws.handleSession)
 	mux.HandleFunc("GET /export", ws.handleExport)
+	mux.HandleFunc("GET /heatmap", ws.handleHeatmap)
 	mux.HandleFunc("POST /theme", ws.handleTheme)
 	mux.HandleFunc("GET /static/style.css", ws.handleCSS)
 	var handler http.Handler = mux
@@ -536,6 +538,7 @@ func (ws *webServer) prepareOptions(spec *requestSpec, now time.Time) []string {
 	spec.options.PriceSource = source
 	spec.options.PriceProvenance = prov
 	spec.options.Budget = ws.opts.budget
+	spec.options.BudgetPeriod = ws.opts.budgetPeriod
 	spec.options.Cost = ws.opts.cost
 	spec.options.HistoryRequired = ws.opts.budget > 0
 	return warnings
@@ -745,6 +748,7 @@ func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 		Title:    q.Get("q"),
 		Period:   q.Get("period"),
 		Since:    q.Get("since"),
+		Until:    q.Get("until"),
 		Delta:    q.Get("delta") == "1",
 		Group:    q.Get("group"),
 		Top:      q.Get("top"),
@@ -830,6 +834,17 @@ func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 	if dir != "asc" && dir != "desc" {
 		dir = defaultDir(sortField)
 	}
+	// Optional exclusive upper bound for exact-day drill-down (C3). It is
+	// parsed like `since` (duration, local date, or RFC3339).
+	var until *time.Time
+	if filters.Until != "" {
+		parsed, err := parseSince(filters.Until, now)
+		if err != nil {
+			spec.err = fmt.Errorf("invalid until value: %w", err)
+			return spec
+		}
+		until = &parsed
+	}
 	spec.filters = filters
 	spec.refresh = refresh
 	spec.dir = dir
@@ -855,6 +870,7 @@ func (ws *webServer) parseRequest(r *http.Request, now time.Time) requestSpec {
 		TitleQuery:      filters.Title,
 		IncludeArchived: filters.Archived,
 		Since:           since,
+		Until:           until,
 		GroupBy:         filters.Group,
 		Sort:            sortField,
 		Desc:            dir == "desc",
@@ -927,7 +943,7 @@ func (ws *webServer) readSinceForIndex(spec *requestSpec, now time.Time) time.Ti
 	}
 	since := spec.options.Since
 	if since.IsZero() {
-		return time.Time{}
+		return time.Time{} // all-time report: full read
 	}
 	earliest := since
 	// The equivalent-window comparison also needs the previous window.
@@ -941,6 +957,17 @@ func (ws *webServer) readSinceForIndex(spec *requestSpec, now time.Time) time.Ti
 		monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
 		if monthStart.Before(earliest) {
 			earliest = monthStart
+		}
+	}
+	// A fixed calendar budget is computed over its own window, which may reach
+	// back further than the visible report; read back to the budget window start.
+	if ws.opts.budget > 0 && ws.opts.cost {
+		switch ws.opts.budgetPeriod {
+		case "day", "week", "month":
+			start, _, _, _ := budgetWindow(ws.opts.budgetPeriod, now)
+			if start.Before(earliest) {
+				earliest = start
+			}
 		}
 	}
 	return earliest
@@ -1034,9 +1061,14 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// pricing is enabled. These are computed from the same report and timeline
 	// already loaded for this request, so nothing is re-read from disk.
 	if ws.opts.cost {
+		// Derived analytics use the report's non-time filters so a project,
+		// model, or session filter isolates the forecast and comparison to the
+		// same population as the totals (A1/A5).
 		var daily []dailySpend
+		var analyticsEvents []historyEvent
 		if ws.opts.history && len(snapshots) >= 2 {
-			daily = dailyCostBuckets(snapshots, spec.options.Prices, now)
+			analyticsEvents = filteredAnalyticsEvents(sessions, snapshots, spec.options, now)
+			daily = dailyCostBucketsFromEvents(snapshots, analyticsEvents, spec.options.Prices, now)
 		}
 		var dataAge time.Duration
 		if historyInfo.LatestAt != nil {
@@ -1059,6 +1091,7 @@ func (ws *webServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 			DataAge:      dataAge,
 			Budget:       ws.opts.budget,
 			CompareKind:  kind,
+			Events:       analyticsEvents,
 		})
 		data.InsightsPanel = buildInsightsPanel(report.Insights, report.CostEnabled)
 	}
@@ -1110,6 +1143,102 @@ func (ws *webServer) handleExport(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "invalid format: want csv or json", http.StatusBadRequest)
 	}
+}
+
+// heatmapPageData is the view model for the /heatmap page.
+type heatmapPageData struct {
+	Title       string
+	Theme       string
+	ThemeMeta   string
+	ThemeAttr   string
+	Path        string
+	BackURL     string
+	Error       string
+	CostEnabled bool
+	Metric      string
+	MetricURL   func(string) string
+	Months      []heatmapMonth
+	Table       []heatmapCell
+	Legend      []string
+	Note        string
+}
+
+// handleHeatmap renders the server-rendered daily spending calendar (C3). It
+// reads a bounded recent window (never the whole archive just to paint the
+// calendar) and preserves the current filters in every drill-down link.
+func (ws *webServer) handleHeatmap(w http.ResponseWriter, r *http.Request) {
+	now := ws.opts.now()
+	spec := ws.parseRequest(r, now)
+	theme := ws.theme(r)
+	base := heatmapPageData{
+		Title:       "Heatmap · vibe-usage",
+		Theme:       theme,
+		ThemeMeta:   themeMeta(theme),
+		ThemeAttr:   themeAttr(theme),
+		Path:        r.URL.RequestURI(),
+		BackURL:     backURL(r),
+		CostEnabled: ws.opts.cost,
+	}
+	// Metric toggle preserves filters.
+	base.MetricURL = func(metric string) string {
+		q := cloneValues(spec.query)
+		if metric == "tokens" {
+			q.Del("metric")
+		} else {
+			q.Set("metric", metric)
+		}
+		return "/heatmap?" + q.Encode()
+	}
+	if spec.err != nil {
+		base.Error = spec.err.Error()
+		ws.render(w, http.StatusBadRequest, "heatmap.html", base)
+		return
+	}
+	metric := r.URL.Query().Get("metric")
+	if metric != "cost" {
+		metric = "tokens"
+	}
+	if metric == "cost" && !ws.opts.cost {
+		metric = "tokens"
+	}
+	base.Metric = metric
+
+	priceWarnings := ws.prepareOptions(&spec, now)
+	// Bound the read to the heatmap range (most recent 26 weeks) plus a
+	// baseline, so painting the calendar never scans the entire archive (B1).
+	readSince := now.AddDate(0, 0, -7*26-7)
+	sessions, snapshots, _, loadWarnings, err := ws.loadSessionsForReport(readSince)
+	if err != nil {
+		base.Error = err.Error()
+		ws.render(w, http.StatusInternalServerError, "heatmap.html", base)
+		return
+	}
+	loadWarnings = append(loadWarnings, priceWarnings...)
+	if !ws.opts.history || len(snapshots) < 2 {
+		base.Note = "Recorded history with at least two snapshots is required for the heatmap. Start with --history or --serve --record."
+		ws.render(w, http.StatusOK, "heatmap.html", base)
+		return
+	}
+	events := filteredAnalyticsEvents(sessions, snapshots, spec.options, now)
+	days := buildHeatmapDays(snapshots, events, spec.options.Prices, now, ws.opts.cost)
+	// Drill-down restricts to the exact local day with both bounds, preserving
+	// every other filter.
+	dayURL := func(day time.Time) string {
+		q := cloneValues(spec.query)
+		q.Del("period")
+		q.Set("since", day.Format("2006-01-02"))
+		q.Set("until", day.AddDate(0, 0, 1).Format("2006-01-02"))
+		q.Del("page")
+		return "/?" + q.Encode()
+	}
+	hm := buildHeatmap(days, now, metric, ws.opts.cost, 26, dayURL)
+	base.Months = hm.Months
+	base.Table = hm.Table
+	base.Legend = hm.Legend
+	if hm.Note != "" {
+		base.Note = hm.Note
+	}
+	ws.render(w, http.StatusOK, "heatmap.html", base)
 }
 
 func (ws *webServer) handleSession(w http.ResponseWriter, r *http.Request) {

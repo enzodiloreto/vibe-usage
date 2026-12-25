@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -378,6 +379,76 @@ func historyInfoFromIndex(path string, idx *historyIndex) HistoryInfo {
 		info.LatestAt = &last
 	}
 	return info
+}
+
+// readHistoryTimelineBounded reads the reconstructed snapshot timeline, seeking
+// past an unrelated prefix when a trusted sidecar index provides a full-state
+// anchor at or before `since` (B1). A recent window then reads only from the
+// anchor forward instead of scanning the whole archive. When the index is
+// missing, stale, or fails validation, it falls back to a full read so correctness
+// never depends on the cache. A zero `since` always reads fully.
+func readHistoryTimelineBounded(path string, since time.Time) ([]historySnapshot, []string, error) {
+	fullRead := func() ([]historySnapshot, []string, error) {
+		lines, warnings, err := readHistoryLines(path)
+		if err != nil {
+			return nil, warnings, err
+		}
+		return reconstructSnapshots(lines, since), warnings, nil
+	}
+	if since.IsZero() {
+		return fullRead()
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	idx := loadHistoryIndex(path, info.Size())
+	if idx == nil || len(idx.Anchors) == 0 {
+		return fullRead()
+	}
+	// Find the latest full-state anchor at or before `since`.
+	anchorIdx := -1
+	for i := len(idx.Anchors) - 1; i >= 0; i-- {
+		if !idx.Anchors[i].At.After(since) {
+			anchorIdx = i
+			break
+		}
+	}
+	if anchorIdx < 0 {
+		// The window reaches before the first checkpoint; a full read is
+		// required to build the baseline.
+		return fullRead()
+	}
+	anchor := idx.Anchors[anchorIdx]
+	if anchor.Offset < 0 || anchor.Offset >= info.Size() {
+		return fullRead() // damaged offset
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	if _, err := file.Seek(anchor.Offset, io.SeekStart); err != nil {
+		return fullRead()
+	}
+	lines, warnings, err := readHistoryLinesFromFile(file, path, anchor.Offset)
+	if err != nil {
+		return nil, warnings, err
+	}
+	// Validate the anchor beyond byte length: the record at the offset must be
+	// a full-state record whose timestamp matches the indexed anchor, so a
+	// same-size rotation or replacement cannot silently mislead the seek.
+	if len(lines) == 0 {
+		return fullRead()
+	}
+	at, full := lineTimeAndFull(&lines[0])
+	if !full || !at.Equal(anchor.At) {
+		return fullRead() // stale or mismatched index; never trust it
+	}
+	return reconstructSnapshots(lines, since), warnings, nil
 }
 
 // readHistoryMeta returns headline history metadata in O(1) using the sidecar

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en"{{if .ThemeAttr}} data-theme="{{.ThemeAttr}}"{{end}}>
+{{template "head" .}}
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1>Daily spending heatmap</h1>
+      <p class="meta header-status">Server-rendered calendar &middot; no JavaScript</p>
+    </div>
+    {{template "themeform" .}}
+  </header>
+  <main>
+    {{if .Error}}
+    <section class="error" role="alert"><strong>Error:</strong> {{.Error}}</section>
+    {{end}}
+    <nav class="period-nav" aria-label="Heatmap navigation">
+      <a href="{{.BackURL}}">&larr; Back to dashboard</a>
+      <a href="{{.MetricURL "tokens"}}"{{if eq .Metric "tokens"}} class="active" aria-current="true"{{end}}>Tokens</a>
+      {{if .CostEnabled}}<a href="{{.MetricURL "cost"}}"{{if eq .Metric "cost"}} class="active" aria-current="true"{{end}}>Estimated cost</a>{{end}}
+    </nav>
+
+    {{if .Note}}<p class="meta">{{.Note}}</p>{{end}}
+
+    {{if .Months}}
+    <section class="heatmap" aria-label="Daily spending calendar">
+      {{range .Months}}
+      <div class="heatmap-month">
+        <h2>{{.Label}}</h2>
+        <div class="heatmap-grid" role="grid" aria-label="{{.Label}}">
+          <div class="heatmap-week heatmap-weekdays" role="row">
+            {{range .WeekdayLabels}}<span role="columnheader" class="heatmap-weekday">{{.}}</span>{{end}}
+          </div>
+          {{range .Weeks}}
+          <div class="heatmap-week" role="row">
+            {{range .}}
+              {{if eq .State "blank"}}
+              <span class="heatmap-cell blank" role="gridcell" aria-hidden="true"></span>
+              {{else}}
+              <span class="heatmap-cell state-{{.State}} level-{{.Level}}" role="gridcell" title="{{.Title}}">
+                {{if .URL}}<a href="{{.URL}}" class="heatmap-link" aria-label="{{.Title}}">{{.Day}}</a>{{else}}<span aria-label="{{.Title}}">{{.Day}}</span>{{end}}
+              </span>
+              {{end}}
+            {{end}}
+          </div>
+          {{end}}
+        </div>
+      </div>
+      {{end}}
+      <p class="meta heatmap-legend" aria-label="Legend">
+        Legend: {{range $i, $label := .Legend}}{{if $i}} &middot; {{end}}<span class="legend-item">{{$label}}</span>{{end}}
+      </p>
+    </section>
+
+    {{if .Table}}
+    <details class="trend-table-details">
+      <summary>Heatmap data table</summary>
+      <div class="table-wrap">
+        <table>
+          <caption>Every day behind the calendar</caption>
+          <thead><tr><th scope="col">Day</th><th scope="col">State</th><th scope="col" class="num">Value</th></tr></thead>
+          <tbody>
+            {{range .Table}}<tr><td>{{.Date}}</td><td>{{.State}}</td><td class="num">{{.Value}}</td></tr>{{end}}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {{end}}
+    {{end}}
+  </main>
+  <footer>
+    <p>vibe-usage web UI &middot; server-rendered by Go, no JavaScript</p>
+  </footer>
+</div>
+</body>
+</html>

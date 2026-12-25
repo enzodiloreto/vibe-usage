@@ -1038,3 +1038,44 @@ th a.sort:hover {
     display: none;
   }
 }
+
+/* Root/subagent cost tree indentation (C5). Classes are computed in Go so the
+   template never emits user data into a style attribute. */
+.root-costs .depth-0 { padding-left: 0; }
+.root-costs .depth-1 { padding-left: 1em; }
+.root-costs .depth-2 { padding-left: 2em; }
+.root-costs .depth-3 { padding-left: 3em; }
+.root-costs .depth-4 { padding-left: 4em; }
+.root-costs .depth-5 { padding-left: 5em; }
+.root-costs .depth-6 { padding-left: 6em; }
+
+/* Daily spending heatmap (C3): a discrete, script-free CSS scale. Each state
+   is distinguishable without color alone (text labels + table view). */
+.heatmap-month { margin-block-end: 1.2rem; }
+.heatmap-month h2 { font-size: 1rem; margin-block-end: 0.4rem; }
+.heatmap-grid { display: inline-block; }
+.heatmap-week { display: grid; grid-template-columns: repeat(7, 2.2rem); gap: 2px; margin-block-end: 2px; }
+.heatmap-weekday { font-size: 0.65rem; color: var(--muted); text-align: center; }
+.heatmap-cell {
+  width: 2.2rem; height: 2.2rem; display: flex; align-items: center; justify-content: center;
+  font-size: 0.7rem; border-radius: 3px; background: var(--surface, #f0f0f0); color: var(--fg, #222);
+  border: 1px solid var(--border, #ddd);
+}
+.heatmap-cell.blank { background: transparent; border-color: transparent; }
+.heatmap-cell.state-unknown { background: repeating-linear-gradient(45deg, var(--surface,#f0f0f0), var(--surface,#f0f0f0) 4px, var(--border,#ddd) 4px, var(--border,#ddd) 5px); color: var(--muted); }
+.heatmap-cell.state-partial { border-style: dashed; color: var(--muted); }
+.heatmap-cell.state-zero { background: var(--surface, #f0f0f0); color: var(--muted); }
+.heatmap-cell.state-unpriced { background: var(--surface,#f0f0f0); color: var(--muted); font-style: italic; }
+.heatmap-cell.level-1 { background: #cfe3cf; }
+.heatmap-cell.level-2 { background: #9ecb9e; }
+.heatmap-cell.level-3 { background: #5da85d; color: #fff; }
+.heatmap-cell.level-4 { background: #2e7d32; color: #fff; }
+.heatmap-link { color: inherit; text-decoration: none; display: block; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.heatmap-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.heatmap-legend { margin-block-start: 0.6rem; }
+@media (prefers-color-scheme: dark) {
+  .heatmap-cell.level-1 { background: #2e4d2e; }
+  .heatmap-cell.level-2 { background: #3d6b3d; }
+  .heatmap-cell.level-3 { background: #5da85d; }
+  .heatmap-cell.level-4 { background: #81c784; color: #102010; }
+}

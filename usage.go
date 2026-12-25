@@ -89,18 +89,62 @@ type Group struct {
 	CostUSD  float64 `json:"cost_usd,omitempty"`
 }
 
+// ReportBasis identifies the accounting population a report totals. Different
+// views independently chose a population in the past, which produced
+// contradictory budget figures; the basis makes the choice explicit and shared
+// so every consumer (CLI, JSON, dashboard, budget, forecast) agrees.
+type ReportBasis string
+
+const (
+	// BasisLifetime totals live cumulative counters with no time filter. An
+	// explicit lifetime budget may be evaluated against it.
+	BasisLifetime ReportBasis = "lifetime"
+	// BasisLivePeriod totals live cumulative counters of sessions active since
+	// a date. The counters are still lifetime values, so a period budget is
+	// never evaluated against them.
+	BasisLivePeriod ReportBasis = "live-period"
+	// BasisLegacyDelta totals a measured interval computed against a valid
+	// prior delta state file (--delta without --history).
+	BasisLegacyDelta ReportBasis = "legacy-delta"
+	// BasisRecorded totals measured intervals reconstructed from recorded
+	// history snapshots.
+	BasisRecorded ReportBasis = "recorded"
+	// BasisBaselineOnly is a requested period/grouping/delta view that could
+	// not use recorded deltas because only a baseline exists; it falls back to
+	// lifetime counters and must not be budget-evaluated as a period.
+	BasisBaselineOnly ReportBasis = "baseline-only"
+)
+
+// measured reports whether the basis is a measured interval (recorded deltas
+// or a valid legacy delta) rather than lifetime cumulative counters.
+func (b ReportBasis) measured() bool {
+	return b == BasisRecorded || b == BasisLegacyDelta
+}
+
 // BudgetStatus is the machine-readable result of evaluating a configured
 // budget against a report. A recorded-period budget is never evaluated against
 // lifetime counters; in that state Status is "unavailable" with a Reason, and
 // no over-budget exit or success banner is produced.
 type BudgetStatus struct {
 	Status    string  `json:"status"`          // "ok", "over", or "unavailable"
-	Basis     string  `json:"basis,omitempty"` // "recorded" or "lifetime"
+	Basis     string  `json:"basis,omitempty"` // "recorded", "delta", or "lifetime"
 	Scope     string  `json:"scope,omitempty"` // what the budget covers
 	Budget    float64 `json:"budget"`
 	Spent     float64 `json:"spent"`
 	Remaining float64 `json:"remaining,omitempty"`
 	Reason    string  `json:"reason,omitempty"`
+	// Period is the budget window selection: "report", "day", "week", "month".
+	Period string `json:"period,omitempty"`
+	// WindowStart/WindowEnd bound the budget window for fixed calendar
+	// periods; ResetAt is when the window next resets.
+	WindowStart *time.Time `json:"window_start,omitempty"`
+	WindowEnd   *time.Time `json:"window_end,omitempty"`
+	ResetAt     *time.Time `json:"reset_at,omitempty"`
+	// Coverage is "full" when recorded history covers the whole window and
+	// "partial" when earlier usage is unobserved (Spent is then a lower bound).
+	Coverage string `json:"coverage,omitempty"`
+	// Note carries extra context such as a partial-coverage lower-bound caveat.
+	Note string `json:"note,omitempty"`
 }
 
 // moneyExceeds reports whether cost exceeds budget by more than a negligible
@@ -111,11 +155,14 @@ func moneyExceeds(cost, budget float64) bool {
 }
 
 // evalBudget evaluates a configured budget against a finished report and
-// returns the machine-readable status. periodRequested reports whether the
-// user asked for a period, grouping, delta, or history-backed view; when such
-// a view falls back to lifetime counters the budget is "unavailable" rather
-// than falsely evaluated against lifetime totals. fellBack reports whether a
-// requested history view could not use recorded deltas (baseline only).
+// returns the machine-readable status. The report's Basis decides whether the
+// totals are a measured interval (evaluated directly) or lifetime counters
+// (evaluated only for an explicit lifetime budget). periodRequested reports
+// whether the user asked for a period, grouping, delta, or history-backed
+// view; when such a view falls back to lifetime counters the budget is
+// "unavailable" rather than falsely evaluated against lifetime totals.
+// fellBack reports whether a requested history view could not use recorded
+// deltas (baseline only).
 func evalBudget(report Report, opts ReportOptions, periodRequested, fellBack bool) *BudgetStatus {
 	if opts.Budget <= 0 {
 		return nil
@@ -126,7 +173,10 @@ func evalBudget(report Report, opts ReportOptions, periodRequested, fellBack boo
 		status.Reason = "budget requires --cost; no cost estimate is enabled for this report"
 		return status
 	}
-	if report.History != nil && report.History.RecordedDeltas {
+	// Measured-interval bases are evaluated directly against the budget: the
+	// totals are real period spend, not lifetime counters.
+	switch report.Basis {
+	case BasisRecorded:
 		status.Basis = "recorded"
 		status.Scope = "recorded usage in the selected period"
 		if moneyExceeds(report.Summary.CostUSD, opts.Budget) {
@@ -136,9 +186,24 @@ func evalBudget(report Report, opts ReportOptions, periodRequested, fellBack boo
 			status.Remaining = opts.Budget - report.Summary.CostUSD
 		}
 		return status
+	case BasisLegacyDelta:
+		// A valid legacy delta (--delta with a prior state file) is a measured
+		// interval. Restore the documented alerting use case: evaluate it.
+		status.Basis = "delta"
+		status.Scope = "usage accumulated since the previous run"
+		if report.Scope.DeltaSince != nil {
+			status.Scope = "usage since " + report.Scope.DeltaSince.Local().Format("2006-01-02 15:04:05 MST")
+		}
+		if moneyExceeds(report.Summary.CostUSD, opts.Budget) {
+			status.Status = "over"
+		} else {
+			status.Status = "ok"
+			status.Remaining = opts.Budget - report.Summary.CostUSD
+		}
+		return status
 	}
 	status.Basis = "lifetime"
-	if periodRequested {
+	if periodRequested || report.Basis == BasisLivePeriod || report.Basis == BasisBaselineOnly {
 		// A period or recorded view fell back to lifetime counters. Never
 		// evaluate a period budget against lifetime totals.
 		status.Status = "unavailable"
@@ -163,6 +228,114 @@ func evalBudget(report Report, opts ReportOptions, periodRequested, fellBack boo
 	return status
 }
 
+// budgetWindow resolves a fixed calendar budget period against one clock
+// instant. It returns the window start, end (the report instant), the next
+// reset, and a human label. Calendar arithmetic uses AddDate so week and month
+// boundaries stay correct across daylight-saving transitions and month lengths.
+func budgetWindow(period string, now time.Time) (start, end, reset time.Time, label string) {
+	loc := now.Location()
+	local := now.In(loc)
+	end = now
+	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	switch period {
+	case "day":
+		start = midnight
+		reset = midnight.AddDate(0, 0, 1)
+		label = "today (local midnight through the report instant)"
+	case "week":
+		// Current calendar week starting Monday at local midnight.
+		daysSinceMonday := (int(local.Weekday()) + 6) % 7 // Monday=0 ... Sunday=6
+		start = midnight.AddDate(0, 0, -daysSinceMonday)
+		reset = start.AddDate(0, 0, 7)
+		label = "calendar week (Monday local midnight through the report instant)"
+	case "month":
+		start = time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, loc)
+		reset = start.AddDate(0, 1, 0)
+		label = "month to date (first of the month local midnight through the report instant)"
+	default:
+		start = midnight
+		reset = midnight.AddDate(0, 0, 1)
+		label = "today (local midnight through the report instant)"
+	}
+	return start, end, reset, label
+}
+
+// evalCalendarBudget evaluates a fixed calendar budget (day/week/month) against
+// recorded history over the budget window, independently of the visible report
+// window. A fixed calendar budget requires a recorded basis; without enough
+// history it is "unavailable" rather than guessed from lifetime counters.
+// historyStart is the true first recorded timestamp (zero when unknown); it
+// drives the coverage assessment.
+func evalCalendarBudget(report Report, opts ReportOptions, snapshots []historySnapshot, historyStart time.Time, now time.Time, period string) *BudgetStatus {
+	status := &BudgetStatus{Budget: opts.Budget, Period: period}
+	if !report.CostEnabled {
+		status.Status = "unavailable"
+		status.Reason = "budget requires --cost; no cost estimate is enabled for this report"
+		return status
+	}
+	start, end, reset, label := budgetWindow(period, now)
+	status.WindowStart = &start
+	status.WindowEnd = &end
+	status.ResetAt = &reset
+	status.Scope = label
+
+	if len(snapshots) < 2 {
+		status.Status = "unavailable"
+		status.Basis = "lifetime"
+		status.Reason = "a fixed calendar budget requires recorded history with at least two snapshots; only a baseline or live counters are available"
+		return status
+	}
+
+	events, _ := makeHistoryEvents(snapshots)
+	spend, _, _, _ := windowTotals(events, opts.Prices, start, end, true)
+	status.Spent = spend
+	status.Basis = "recorded"
+
+	// Coverage: recorded deltas only exist at or after the first baseline, so
+	// usage before historyStart is unobserved and Spent is a lower bound.
+	if historyStart.IsZero() {
+		historyStart = snapshots[0].RecordedAt
+	}
+	if historyStart.After(start) {
+		status.Coverage = "partial"
+		status.Note = fmt.Sprintf("partial coverage: usage before %s is not recorded, so the observed spend is a lower bound", historyStart.Local().Format("2006-01-02 15:04"))
+	} else {
+		status.Coverage = "full"
+	}
+
+	if moneyExceeds(spend, opts.Budget) {
+		// A lower bound above the limit is a real overage: even unobserved
+		// usage cannot reduce the measured total.
+		status.Status = "over"
+	} else {
+		status.Status = "ok"
+		status.Remaining = opts.Budget - spend
+	}
+	return status
+}
+
+// evalBudgetForPeriod dispatches budget evaluation on the configured budget
+// period. "report" (the compatibility default) follows the selected report
+// usage; fixed calendar periods are computed from recorded history over their
+// own window. snapshots and historyStart feed the calendar windows.
+func evalBudgetForPeriod(report Report, opts ReportOptions, snapshots []historySnapshot, historyStart time.Time, now time.Time, periodRequested, fellBack bool) *BudgetStatus {
+	if opts.Budget <= 0 {
+		return nil
+	}
+	period := opts.BudgetPeriod
+	if period == "" {
+		period = "report"
+	}
+	if period == "report" {
+		status := evalBudget(report, opts, periodRequested, fellBack)
+		if status != nil {
+			status.Period = "report"
+		}
+		return status
+	}
+	return evalCalendarBudget(report, opts, snapshots, historyStart, now, period)
+}
+
 type Report struct {
 	VibeHome        string            `json:"vibe_home"`
 	GeneratedAt     time.Time         `json:"generated_at"`
@@ -175,15 +348,21 @@ type Report struct {
 	PriceSource     string            `json:"price_source,omitempty"`
 	PriceProvenance *PriceProvenance  `json:"price_provenance,omitempty"`
 	Budget          *BudgetStatus     `json:"budget,omitempty"`
-	Insights        *Insights         `json:"insights,omitempty"` // opt-in via --insights
+	// NamedBudgets holds the per-rule results for configured named budgets
+	// (C1); additive and never summed into a fictitious total.
+	NamedBudgets []NamedBudgetStatus `json:"named_budgets,omitempty"`
+	Insights     *Insights           `json:"insights,omitempty"` // opt-in via --insights
 	// LifetimeBasis is true when the totals are lifetime cumulative counters
 	// (optionally filtered to sessions active in a period) rather than
 	// recorded period deltas. Displayed so lifetime totals are never mistaken
 	// for measured period spend.
-	LifetimeBasis bool         `json:"lifetime_basis,omitempty"`
-	Warnings      []string     `json:"warnings,omitempty"`
-	Notices       []string     `json:"notices,omitempty"`
-	History       *HistoryInfo `json:"history,omitempty"`
+	LifetimeBasis bool `json:"lifetime_basis,omitempty"`
+	// Basis is the explicit accounting population behind the totals, shared by
+	// every consumer so budget, forecast and display never disagree.
+	Basis    ReportBasis  `json:"basis,omitempty"`
+	Warnings []string     `json:"warnings,omitempty"`
+	Notices  []string     `json:"notices,omitempty"`
+	History  *HistoryInfo `json:"history,omitempty"`
 }
 
 type ReportOptions struct {
@@ -193,7 +372,8 @@ type ReportOptions struct {
 	Model           string // exact model match filter (used by dashboard drill-downs)
 	TitleQuery      string // case-insensitive substring match on titles
 	IncludeArchived bool
-	Since           time.Time // zero means no time filter
+	Since           time.Time  // zero means no time filter
+	Until           *time.Time // optional exclusive upper bound on interval end (C3 drill-down)
 	DeltaSince      *time.Time
 	Top             int    // zero means no limit
 	GroupBy         string // "", "model", "project", or "day"
@@ -205,6 +385,13 @@ type ReportOptions struct {
 	PriceSource     string
 	PriceProvenance *PriceProvenance
 	Budget          float64 // configured budget; <= 0 disables budget evaluation
+	// BudgetPeriod selects the budget window: "report" (follow the report),
+	// "day", "week", or "month". Empty means "report".
+	BudgetPeriod string
+	// LegacyDeltaValid is true when the report sessions are deltas computed
+	// against a valid prior delta state file (--delta without --history and a
+	// previous baseline exists). It marks the totals as a measured interval.
+	LegacyDeltaValid bool
 }
 
 // tokenUsageJSON mirrors the camelCase usage objects in listing-summary.json.
@@ -859,7 +1046,12 @@ func buildReport(vibeHome string, sessions []Session, warnings []string, opts Re
 		// buildReport always sums live cumulative counters, so the totals are
 		// a lifetime basis even when a period filter selected the sessions.
 		LifetimeBasis: true,
+		Basis:         BasisLifetime,
 		Warnings:      allWarnings,
+	}
+	if !opts.Since.IsZero() {
+		// Live sessions active since a date still total lifetime counters.
+		report.Basis = BasisLivePeriod
 	}
 	if report.Sessions == nil {
 		report.Sessions = []Session{}

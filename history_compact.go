@@ -35,6 +35,8 @@ type compactResult struct {
 	ReclaimableBytes int64
 	CheckpointAt     time.Time // materialized starting checkpoint of the retained file
 	RetainedFrom     time.Time // oldest retained record timestamp
+	BackupPath       string    // recovery copy created before replacement (empty on dry run)
+	Warnings         []string  // source warnings surfaced by a dry run
 }
 
 // compactHistory applies retention and rewrites the history file. In dry-run
@@ -57,10 +59,17 @@ func compactHistory(path string, opts compactOptions) (compactResult, error) {
 	}
 	defer unlock()
 
-	lines, _, err := readHistoryLines(absolutePath)
+	lines, warnings, err := readHistoryLines(absolutePath)
 	if err != nil {
 		return result, err
 	}
+	// Abort on any source warning: rewriting past a malformed, oversized, or
+	// unsupported record would silently discard data. The original is left
+	// byte-for-byte intact and the warning names the record for repair (A4).
+	if len(warnings) > 0 {
+		return result, fmt.Errorf("history has unreadable records; repair them before compacting (original left unchanged): %s", warnings[0])
+	}
+	result.Warnings = warnings
 	result.RecordsBefore = len(lines)
 	if info, statErr := os.Stat(absolutePath); statErr == nil {
 		result.BytesBefore = info.Size()
@@ -197,12 +206,74 @@ func compactHistory(path string, opts compactOptions) (compactResult, error) {
 		return result, errors.New("verify compacted history: no usable records")
 	}
 
+	// A nonempty parseable file is insufficient proof: compare the retained
+	// accounting state against the original. Compaction preserves every record
+	// up to the latest, so the final reconstructed cumulative state (session
+	// identity, counters, and migration metadata) must be identical (A4).
+	originalSnapshots := reconstructSnapshots(lines, time.Time{})
+	if len(originalSnapshots) > 0 {
+		originalLatest := originalSnapshots[len(originalSnapshots)-1]
+		verifyLatest := verifySnapshots[len(verifySnapshots)-1]
+		if err := snapshotsEquivalent([]historySnapshot{originalLatest}, []historySnapshot{verifyLatest}); err != nil {
+			return result, fmt.Errorf("verify compacted history: final state diverged from the original (original left unchanged): %w", err)
+		}
+		// The retained event totals over the kept window must match the
+		// original's totals over the same window under a fixed price table.
+		originalEvents, _ := makeHistoryEvents(originalSnapshots)
+		verifyEvents, _ := makeHistoryEvents(verifySnapshots)
+		if !historyEventsEquivalent(originalEvents, verifyEvents, result.CheckpointAt) {
+			return result, errors.New("verify compacted history: retained event totals diverged from the original (original left unchanged)")
+		}
+	}
+
+	// Create a verified, collision-safe recovery copy before replacing the
+	// original, so a failed or mistaken compaction can always be rolled back.
+	backupPath, err := createBackup(absolutePath, ".pre-compact.bak")
+	if err != nil {
+		return result, fmt.Errorf("write backup (original left unchanged): %w", err)
+	}
+	result.BackupPath = backupPath
+
 	if err := os.Rename(tmpPath, absolutePath); err != nil {
-		return result, fmt.Errorf("replace history file: %w", err)
+		return result, fmt.Errorf("replace history file (backup at %s): %w", backupPath, err)
 	}
 	// The sidecar index is now stale; remove it so the next read rebuilds it.
 	_ = os.Remove(historyIndexPath(absolutePath))
 	return result, nil
+}
+
+// historyEventsEquivalent reports whether two event lists account for the same
+// usage over the retained window (events ending strictly after cutoff; a zero
+// cutoff compares all events). It compares aggregate token totals per field and
+// the set of contributing session IDs, so a rewrite that dropped or double
+// counted an interval is caught before the original is replaced.
+func historyEventsEquivalent(original, retained []historyEvent, cutoff time.Time) bool {
+	totals := func(events []historyEvent) (Usage, map[string]bool) {
+		var sum Usage
+		ids := make(map[string]bool)
+		for _, ev := range events {
+			if !cutoff.IsZero() && !ev.end.After(cutoff) {
+				continue
+			}
+			sum = addHistoryUsage(sum, ev.session.Usage)
+			ids[ev.session.ID] = true
+		}
+		return sum, ids
+	}
+	oSum, oIDs := totals(original)
+	rSum, rIDs := totals(retained)
+	if oSum != rSum {
+		return false
+	}
+	if len(oIDs) != len(rIDs) {
+		return false
+	}
+	for id := range oIDs {
+		if !rIDs[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // marshalParsedLine re-encodes a parsed line for the retained file.
@@ -216,7 +287,8 @@ func marshalParsedLine(line *parsedHistoryLine) []byte {
 	return append(data, '\n')
 }
 
-// compactHistoryString renders a human-readable compaction preview.
+// compactHistoryString renders a human-readable compaction preview or result,
+// surfacing the backup location and recovery steps for a real run.
 func compactHistoryString(result compactResult) string {
 	var b bytes.Buffer
 	action := "Compacted"
@@ -230,6 +302,12 @@ func compactHistoryString(result compactResult) string {
 	}
 	if !result.CheckpointAt.IsZero() {
 		fmt.Fprintf(&b, "; starting checkpoint at %s", result.CheckpointAt.Format(time.RFC3339))
+	}
+	if !result.RetainedFrom.IsZero() {
+		fmt.Fprintf(&b, "; retained from %s", result.RetainedFrom.Format(time.RFC3339))
+	}
+	if result.BackupPath != "" {
+		fmt.Fprintf(&b, "; backup at %s (to roll back, stop writers and copy it back over the history file)", result.BackupPath)
 	}
 	return b.String()
 }

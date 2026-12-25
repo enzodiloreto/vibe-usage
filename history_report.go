@@ -80,33 +80,51 @@ func buildReportWithHistory(
 	now time.Time,
 ) (Report, error) {
 	requested := historyEnabled && historyReportRequested(opts, delta)
+	var report Report
+	var periodRequested, fellBack bool
 	if requested && len(snapshots) >= 2 {
-		report, err := buildHistoryReport(vibeHome, sessions, snapshots, delta, info, warnings, opts, now)
+		built, err := buildHistoryReport(vibeHome, sessions, snapshots, delta, info, warnings, opts, now)
 		if err != nil {
 			return Report{}, err
 		}
-		report.Budget = evalBudget(report, opts, true, false)
-		return report, nil
-	}
-
-	report, err := buildReport(vibeHome, sessions, warnings, opts, now)
-	if err != nil {
-		return Report{}, err
-	}
-	fellBack := false
-	if historyEnabled {
-		info.BaselineOnly = len(snapshots) == 1
-		if requested {
-			info.EarlierUsageUnavailable = true
-			report.Notices = append(report.Notices, historyBaselineNotice(info))
-			fellBack = true
+		report = built
+		periodRequested = true
+	} else {
+		built, err := buildReport(vibeHome, sessions, warnings, opts, now)
+		if err != nil {
+			return Report{}, err
 		}
-		report.History = &info
+		report = built
+		if historyEnabled {
+			info.BaselineOnly = len(snapshots) == 1
+			if requested {
+				info.EarlierUsageUnavailable = true
+				report.Notices = append(report.Notices, historyBaselineNotice(info))
+				fellBack = true
+				report.Basis = BasisBaselineOnly
+			}
+			report.History = &info
+		}
+		// A valid legacy delta (--delta without --history, with a prior state
+		// file) is a measured interval, not lifetime counters. Mark it
+		// explicitly so the budget is evaluated against real period spend (A3).
+		if delta && !historyEnabled && opts.LegacyDeltaValid {
+			report.Basis = BasisLegacyDelta
+			report.LifetimeBasis = false
+		}
+		// A period, grouping, delta, or history-required view that fell back
+		// to lifetime counters must not be budget-evaluated as a period.
+		periodRequested = requested || !opts.Since.IsZero() || opts.GroupBy != "" || delta
 	}
-	// A period, grouping, delta, or history-required view that fell back to
-	// lifetime counters must not have its budget evaluated against them.
-	periodRequested := requested || !opts.Since.IsZero() || opts.GroupBy != "" || delta
-	report.Budget = evalBudget(report, opts, periodRequested, fellBack)
+	// One shared budget result per rule, reused by CLI, JSON, dashboard,
+	// meter, summary cards, alerts and forecast (A2).
+	historyStart := time.Time{}
+	if info.StartedAt != nil {
+		historyStart = *info.StartedAt
+	} else if len(snapshots) > 0 {
+		historyStart = snapshots[0].RecordedAt
+	}
+	report.Budget = evalBudgetForPeriod(report, opts, snapshots, historyStart, now, periodRequested, fellBack)
 	return report, nil
 }
 
@@ -275,6 +293,11 @@ func filterHistoryEvents(current []Session, events []historyEvent, opts ReportOp
 		if !opts.Since.IsZero() && !event.end.After(opts.Since) {
 			continue
 		}
+		// Optional exclusive upper bound (C3 day drill-down): an interval
+		// ending exactly at `until` belongs to the next day.
+		if opts.Until != nil && !event.end.Before(*opts.Until) {
+			continue
+		}
 		filtered = append(filtered, event)
 	}
 	if future > 0 {
@@ -282,6 +305,30 @@ func filterHistoryEvents(current []Session, events []historyEvent, opts ReportOp
 	}
 	kept = filtered
 	return kept, nil
+}
+
+// filteredAnalyticsEvents builds the history events for derived analytics
+// (forecast, comparisons) under the report's non-time filters. The analytics
+// apply their own time windows (recent eligible days, adjacent comparison
+// windows), which may reach outside the visible report window, so the report's
+// time filter is deliberately not applied here; every other filter (session,
+// roots, project, model, title, archived) is, so a filtered report's insights
+// describe the same population as its totals (A1/A5).
+func filteredAnalyticsEvents(current []Session, snapshots []historySnapshot, opts ReportOptions, now time.Time) []historyEvent {
+	events, _ := makeHistoryEvents(snapshots)
+	filterOpts := opts
+	filterOpts.Since = time.Time{} // analytics use their own time windows
+	filterOpts.GroupBy = ""
+	filterOpts.Top = 0
+	var warnings []string
+	filtered, err := filterHistoryEvents(current, events, filterOpts, now, &warnings)
+	if err != nil {
+		// A filter that cannot be applied to events (for example an ambiguous
+		// session prefix) would already have failed the report; fall back to
+		// the unfiltered events rather than fabricating an isolated view.
+		return events
+	}
+	return filtered
 }
 
 func addHistoryUsage(left, right Usage) Usage {
@@ -446,6 +493,7 @@ func buildHistoryReport(
 		PriceProvenance: opts.PriceProvenance,
 		// Recorded deltas are measured period usage, not lifetime counters.
 		LifetimeBasis: false,
+		Basis:         BasisRecorded,
 		Warnings:      warnings,
 		Notices:       notices,
 		History:       &info,

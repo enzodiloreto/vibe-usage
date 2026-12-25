@@ -102,6 +102,8 @@ func TestRenderedPagesContainNoJavaScript(t *testing.T) {
 		"/session/child-b?period=week",
 		"/session/nonexistent",     // 404 error page
 		"/?period=bogus&since=zzz", // 400 error page
+		"/heatmap",
+		"/heatmap?metric=cost",
 	}
 	for _, page := range pages {
 		code, header, body := fetchGet(t, srv.URL+page)
@@ -118,7 +120,7 @@ func TestRenderedPagesContainNoJavaScript(t *testing.T) {
 }
 
 func TestEmbeddedAssetsContainNoJavaScript(t *testing.T) {
-	for _, name := range []string{"web/layout.html", "web/index.html", "web/session.html", "web/style.css"} {
+	for _, name := range []string{"web/layout.html", "web/index.html", "web/session.html", "web/heatmap.html", "web/style.css"} {
 		data, err := webFS.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read embedded %s: %v", name, err)

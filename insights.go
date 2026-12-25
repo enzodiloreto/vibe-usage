@@ -34,6 +34,12 @@ type Insights struct {
 	CheaperModels          []CheaperModelSim `json:"cheaper_models,omitempty"`
 	// Simulation is a whole-report what-if requested with --simulate-model.
 	Simulation *CheaperModelSim `json:"simulation,omitempty"`
+	// RootCosts separates direct root-agent spend from direct subagent spend,
+	// with an inclusive roll-up per root and an unresolved bucket (C5).
+	RootCosts *RootCostBreakdown `json:"root_costs,omitempty"`
+	// Anomalies flags days of unusual spending versus a median/MAD baseline,
+	// distinct from heavy-session classification (C4).
+	Anomalies []SpendingAnomaly `json:"anomalies,omitempty"`
 }
 
 // buildInsights derives the insights for a report. dailyCosts provides
@@ -88,14 +94,33 @@ func buildInsights(report Report, dailyCosts []dailySpend, now time.Time, prices
 	}
 	// Forecast from fully-observed daily spend.
 	if dailyCosts != nil {
-		monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+		loc := now.Location()
+		monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
 		var monthToDate float64
+		var earliestObserved time.Time
 		for _, d := range dailyCosts {
 			if !d.day.Before(monthStart) {
+				// Every listed day is observed; missing days are absent.
 				monthToDate += d.cost
+				if earliestObserved.IsZero() || d.day.Before(earliestObserved) {
+					earliestObserved = d.day
+				}
 			}
 		}
 		f := BuildForecast(dailyCosts, now, monthToDate, dataAge)
+		// Where early-month coverage is missing, the measured month-to-date is
+		// a lower bound: say so rather than passing missing days off as free.
+		if !earliestObserved.IsZero() && earliestObserved.After(monthStart) && f.Status == "ok" {
+			note := fmt.Sprintf("month-to-date is a lower bound: no recorded usage before %s", earliestObserved.Format("2006-01-02"))
+			if f.QualityReason != "" {
+				f.QualityReason += "; " + note
+			} else {
+				f.QualityReason = note
+			}
+			if f.Quality == "High" {
+				f.Quality = "Moderate"
+			}
+		}
 		ins.Forecast = &f
 	}
 	return ins
@@ -197,6 +222,13 @@ type Forecast struct {
 	MonthToDateUSD    float64   `json:"month_to_date_usd,omitempty"`
 	ProjectedMonthUSD float64   `json:"projected_month_usd,omitempty"`
 	DataAge           string    `json:"data_age,omitempty"`
+	// Quality is one of "High", "Moderate", "Low", or "Unavailable", with a
+	// deterministic rule and a human reason so a misleading claim is withheld
+	// even when an average exists.
+	Quality       string `json:"quality,omitempty"`
+	QualityReason string `json:"quality_reason,omitempty"`
+	// Gaps is the number of unobserved local days inside the observation window.
+	Gaps int `json:"gaps,omitempty"`
 	// EstimatedTodayUSD is the measured spend so far today plus the projected
 	// remainder of today at the average daily rate.
 	EstimatedTodayUSD float64 `json:"estimated_today_usd,omitempty"`
@@ -224,30 +256,96 @@ type HeavySession struct {
 const (
 	forecastMinDays = 3 // minimum fully-observed days required for a forecast
 	forecastMaxDays = 7 // mean over at most this many recent days
+	// forecastStaleAfter is the data age beyond which a forecast is withheld:
+	// a stale recorder is not proof of zero usage, so projecting from old data
+	// would overstate confidence.
+	forecastStaleAfter = 48 * time.Hour
+	// forecastGapLowThreshold is the number of unobserved days inside the
+	// observation window at which quality drops to Low.
+	forecastGapLowThreshold = 3
 )
 
-// dailySpend is one fully-observed local day's recorded spend.
+// dailySpend is one observed local day's recorded spend. Presence in the list
+// means the day was observed (a snapshot or event covers it); missing days are
+// simply absent. partial marks a partial first or last day that is ineligible
+// for the full-day pace average (the zero value is a complete, eligible day).
 type dailySpend struct {
-	day  time.Time // local midnight of the day
-	cost float64
+	day     time.Time // local midnight of the day
+	cost    float64
+	partial bool // partial first/last day: excluded from the pace average
+}
+
+// localMidnightAt returns local midnight of the day containing t in loc.
+func localMidnightAt(t time.Time, loc *time.Location) time.Time {
+	local := t.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+}
+
+// localDayLength returns the actual elapsed duration of the local day
+// containing t, which is 23, 24, or 25 hours across daylight-saving
+// transitions. Dividing by this (not a fixed 24h) keeps intra-day fractions
+// honest on transition days.
+func localDayLength(t time.Time, loc *time.Location) time.Duration {
+	start := localMidnightAt(t, loc)
+	return start.AddDate(0, 0, 1).Sub(start)
+}
+
+// countLocalDays returns the number of local midnights from start to end
+// inclusive, stepping by calendar day so DST transitions are handled.
+func countLocalDays(start, end time.Time, loc *time.Location) int {
+	if end.Before(start) {
+		return 0
+	}
+	count := 0
+	for d := localMidnightAt(start, loc); !d.After(end); d = d.AddDate(0, 0, 1) {
+		count++
+		if count > 370 { // defensive bound
+			break
+		}
+	}
+	return count
+}
+
+// forecastQuality assigns a deterministic quality level and reason from the
+// eligible day count, the gaps inside the window, and the data age.
+func forecastQuality(eligibleDays, gaps int, dataAge time.Duration) (quality, reason string) {
+	if eligibleDays < forecastMinDays {
+		return "Unavailable", fmt.Sprintf("needs at least %d eligible days; only %d available", forecastMinDays, eligibleDays)
+	}
+	if dataAge > forecastStaleAfter {
+		return "Unavailable", fmt.Sprintf("latest sample is %s old (beyond the %s freshness threshold); a stale recorder is not proof of zero usage", dataAge.Round(time.Second), forecastStaleAfter)
+	}
+	if gaps >= forecastGapLowThreshold {
+		return "Low", fmt.Sprintf("%d unobserved day(s) inside the observation window", gaps)
+	}
+	if gaps > 0 {
+		return "Moderate", fmt.Sprintf("%d unobserved day(s) inside the observation window", gaps)
+	}
+	if eligibleDays >= forecastMaxDays {
+		return "High", fmt.Sprintf("%d fresh, complete days with no gaps", eligibleDays)
+	}
+	return "Moderate", fmt.Sprintf("%d complete days (High needs %d)", eligibleDays, forecastMaxDays)
 }
 
 // BuildForecast projects calendar-month spend from recorded daily deltas. The
-// method is the mean of up to forecastMaxDays recent, fully-observed local days
-// with at least forecastMinDays eligible days; observed idle days count and
-// unobserved days are excluded. Expected spend for the remaining fraction of
-// today plus later days is added to measured month-to-date spend. When coverage
-// is inadequate the forecast is "unavailable" with a reason rather than a
+// method is the mean of up to forecastMaxDays recent, eligible (complete,
+// observed) local days with at least forecastMinDays eligible days; observed
+// idle days count as $0 and unobserved days are excluded. Expected spend for
+// the remaining fraction of today plus later days is added to measured
+// month-to-date spend, with the intra-day fraction divided by the actual local
+// day length (23/24/25 hours across DST). When coverage is inadequate or the
+// data is stale the forecast is "unavailable" with a reason rather than a
 // fabricated number.
 func BuildForecast(days []dailySpend, now time.Time, monthToDate float64, dataAge time.Duration) Forecast {
 	// Use now's own location as the local zone for day boundaries so callers
 	// that pass an already-zoned clock (and tests) get consistent local days.
 	loc := now.Location()
-	// Keep only fully-observed days: days that ended before today started.
-	todayMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	todayMidnight := localMidnightAt(now, loc)
+	// Keep only complete, observed, completed days: before today and not a
+	// partial first/last day. Observed idle days (cost $0) count in the mean.
 	var eligible []dailySpend
 	for _, d := range days {
-		if d.day.Before(todayMidnight) {
+		if !d.partial && d.day.Before(todayMidnight) {
 			eligible = append(eligible, d)
 		}
 	}
@@ -256,9 +354,13 @@ func BuildForecast(days []dailySpend, now time.Time, monthToDate float64, dataAg
 		eligible = eligible[len(eligible)-forecastMaxDays:]
 	}
 	if len(eligible) < forecastMinDays {
+		quality, reason := forecastQuality(len(eligible), 0, dataAge)
 		return Forecast{
-			Status: "unavailable",
-			Reason: fmt.Sprintf("forecast needs at least %d fully-observed days; only %d available — keep recording to build coverage", forecastMinDays, len(eligible)),
+			Status:        "unavailable",
+			Reason:        fmt.Sprintf("forecast needs at least %d fully-observed days; only %d available — keep recording to build coverage", forecastMinDays, len(eligible)),
+			Quality:       quality,
+			QualityReason: reason,
+			EligibleDays:  len(eligible),
 		}
 	}
 	var sum float64
@@ -268,14 +370,37 @@ func BuildForecast(days []dailySpend, now time.Time, monthToDate float64, dataAg
 	avg := sum / float64(len(eligible))
 	windowStart := eligible[0].day
 	windowEnd := eligible[len(eligible)-1].day
+	// Gaps are unobserved local days inside the observation window.
+	spanDays := countLocalDays(windowStart, windowEnd, loc)
+	gaps := spanDays - len(eligible)
+	if gaps < 0 {
+		gaps = 0
+	}
+	quality, qualityReason := forecastQuality(len(eligible), gaps, dataAge)
+	if quality == "Unavailable" {
+		return Forecast{
+			Status:        "unavailable",
+			Reason:        qualityReason,
+			Quality:       quality,
+			QualityReason: qualityReason,
+			EligibleDays:  len(eligible),
+			WindowStart:   windowStart,
+			WindowEnd:     windowEnd,
+			Gaps:          gaps,
+		}
+	}
 
 	// Days remaining in the month after today, plus the unobserved fraction of
-	// today, at the average daily rate.
+	// today, at the average daily rate. The intra-day fraction uses the actual
+	// local day length so 23- and 25-hour DST days are handled correctly.
 	daysInMonth := time.Date(now.Year(), now.Month()+1, 0, 0, 0, 0, 0, loc).Day()
 	dayOfMonth := now.Day()
 	remainingWholeDays := daysInMonth - dayOfMonth
-	// Fraction of today already elapsed.
-	elapsedToday := now.Sub(todayMidnight).Hours() / 24.0
+	dayLength := localDayLength(now, loc).Hours()
+	if dayLength <= 0 {
+		dayLength = 24
+	}
+	elapsedToday := now.Sub(todayMidnight).Hours() / dayLength
 	if elapsedToday < 0 {
 		elapsedToday = 0
 	}
@@ -299,28 +424,81 @@ func BuildForecast(days []dailySpend, now time.Time, monthToDate float64, dataAg
 		MonthToDateUSD:    monthToDate,
 		ProjectedMonthUSD: projected,
 		DataAge:           age,
+		Quality:           quality,
+		QualityReason:     qualityReason,
+		Gaps:              gaps,
 	}
 }
 
-// dailyCostBuckets builds fully-observed local-day cost buckets from the
-// recorded timeline, oldest first, for the forecast. It reuses the day-grouped
-// history report so the numbers match the dashboard trend exactly. It returns
-// nil when there is not enough history to form daily buckets.
+// dailyCostBuckets builds per-local-day cost and coverage from the recorded
+// timeline, oldest first, for the forecast. Costs follow the interval-ending
+// convention (an event is attributed to the local day its interval ends on), so
+// the numbers match the day-grouped trend. Every observed day is returned with
+// its coverage state: an observed idle day (markers, no usage) contributes $0
+// and counts in the denominator, a missing day is absent (unknown), and a
+// partial first or last day is marked ineligible for the full-day average.
 func dailyCostBuckets(snapshots []historySnapshot, prices PriceTable, now time.Time) []dailySpend {
 	if len(snapshots) < 2 {
 		return nil
 	}
-	report, err := buildHistoryReport("home", nil, snapshots, false, HistoryInfo{}, nil, ReportOptions{GroupBy: "day", Cost: true, Prices: prices}, now)
-	if err != nil {
+	events, _ := makeHistoryEvents(snapshots)
+	return dailyCostBucketsFromEvents(snapshots, events, prices, now)
+}
+
+// dailyCostBucketsFromEvents builds per-day cost and coverage from pre-filtered
+// events, so a project/model/session filter isolates the forecast to the same
+// population as the report. Coverage (observed days, first/last sample) still
+// comes from the full snapshot timeline, because the recorder's activity — not
+// the filter — determines whether a day was observed.
+func dailyCostBucketsFromEvents(snapshots []historySnapshot, events []historyEvent, prices PriceTable, now time.Time) []dailySpend {
+	if len(snapshots) < 2 {
 		return nil
 	}
-	var days []dailySpend
-	for _, g := range report.Groups {
-		day, err := time.ParseInLocation("2006-01-02", g.Key, now.Location())
+	loc := now.Location()
+
+	// Cost per local day from the filtered events, and the set of observed days.
+	costByDay := make(map[string]float64)
+	observed := make(map[string]bool)
+	for _, ev := range events {
+		key := ev.end.In(loc).Format("2006-01-02")
+		costByDay[key] += costFor(ev.session.Usage, prices.priceFor(ev.session.Model))
+		observed[key] = true
+	}
+	// Snapshot days are observed too, which captures idle marker days that
+	// produce no usage event but prove the recorder was active.
+	var minAt, maxAt time.Time
+	for i, snap := range snapshots {
+		observed[snap.RecordedAt.In(loc).Format("2006-01-02")] = true
+		if i == 0 || snap.RecordedAt.Before(minAt) {
+			minAt = snap.RecordedAt
+		}
+		if i == 0 || snap.RecordedAt.After(maxAt) {
+			maxAt = snap.RecordedAt
+		}
+	}
+
+	todayMidnight := localMidnightAt(now, loc)
+	days := make([]dailySpend, 0, len(observed))
+	for key := range observed {
+		day, err := time.ParseInLocation("2006-01-02", key, loc)
 		if err != nil {
 			continue
 		}
-		days = append(days, dailySpend{day: day, cost: g.CostUSD})
+		d := dailySpend{day: day, cost: costByDay[key]}
+		dayEnd := day.AddDate(0, 0, 1)
+		// A day is partial (ineligible for the full-day average) when it is
+		// today (still in progress), when no baseline exists at or before its
+		// start (the partial first day), or when observation does not extend to
+		// or past its end (the partial last day).
+		switch {
+		case !day.Before(todayMidnight):
+			d.partial = true // today or a future day
+		case minAt.After(day):
+			d.partial = true // no baseline before this day started
+		case maxAt.Before(dayEnd):
+			d.partial = true // observation stops before this day ended
+		}
+		days = append(days, d)
 	}
 	sort.Slice(days, func(i, j int) bool { return days[i].day.Before(days[j].day) })
 	return days

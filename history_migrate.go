@@ -132,9 +132,10 @@ func migrateHistory(path string, opts migrateOptions) (migrateResult, error) {
 		return result, nil
 	}
 
-	// Back up the original before replacing it.
-	backupPath := absolutePath + ".pre-migrate.bak"
-	if err := copyFile(absolutePath, backupPath); err != nil {
+	// Back up the original before replacing it, using a collision-safe path so
+	// an earlier recovery copy is never overwritten.
+	backupPath, err := createBackup(absolutePath, ".pre-migrate.bak")
+	if err != nil {
 		return result, fmt.Errorf("write backup: %w", err)
 	}
 	result.BackupPath = backupPath
@@ -186,6 +187,45 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return os.WriteFile(dst, data, 0o600)
+}
+
+// collisionSafeBackupPath returns a backup path for src that does not already
+// exist, so an earlier recovery copy is never overwritten. It tries
+// src+suffix, then appends a numeric suffix ("...bak.1", "...bak.2", ...).
+func collisionSafeBackupPath(src, suffix string) string {
+	base := src + suffix
+	if _, err := os.Stat(base); errors.Is(err, os.ErrNotExist) {
+		return base
+	}
+	for i := 1; ; i++ {
+		candidate := fmt.Sprintf("%s.%d", base, i)
+		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+			return candidate
+		}
+	}
+}
+
+// createBackup writes a verified, owner-only, collision-safe recovery copy of
+// src using the given suffix and returns its path. The copy is read back and
+// compared byte-for-byte with the source before it is trusted.
+func createBackup(src, suffix string) (string, error) {
+	dst := collisionSafeBackupPath(src, suffix)
+	if err := copyFile(src, dst); err != nil {
+		return "", fmt.Errorf("write backup %s: %w", dst, err)
+	}
+	// Verify the backup matches the source before relying on it.
+	srcData, err := os.ReadFile(src)
+	if err != nil {
+		return "", fmt.Errorf("read source for backup verification: %w", err)
+	}
+	bakData, err := os.ReadFile(dst)
+	if err != nil {
+		return "", fmt.Errorf("read backup for verification: %w", err)
+	}
+	if !bytes.Equal(srcData, bakData) {
+		return "", fmt.Errorf("backup %s does not match the source; refusing to replace the original", dst)
+	}
+	return dst, nil
 }
 
 // verifyMigration reconstructs the replacement file and checks it reproduces
@@ -246,7 +286,7 @@ func migrateHistoryString(result migrateResult) string {
 	fmt.Fprintf(&b, "%s history to v%d: %d -> %d records, %d -> %d bytes (source: %d v1, %d v2)",
 		action, result.ToVersion, result.RecordsBefore, result.RecordsAfter, result.BytesBefore, result.BytesAfter, result.V1Records, result.V2Records)
 	if result.BackupPath != "" {
-		fmt.Fprintf(&b, "; backup at %s", result.BackupPath)
+		fmt.Fprintf(&b, "; backup at %s (to roll back, stop writers and copy it back over the history file)", result.BackupPath)
 	}
 	return b.String()
 }

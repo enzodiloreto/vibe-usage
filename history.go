@@ -261,13 +261,10 @@ func readHistorySnapshots(path string) ([]historySnapshot, []string, error) {
 // snapshots. When since is non-zero, only snapshots recorded after `since` are
 // returned, but replay starts from the latest full-state record at or before
 // `since` so windowed reads are bounded by the checkpoint interval plus the
-// window rather than the whole archive.
+// window rather than the whole archive. The read seeks via the sidecar index
+// when a trusted anchor exists (B1), falling back to a full read otherwise.
 func readHistoryTimeline(path string, since time.Time) ([]historySnapshot, []string, error) {
-	lines, warnings, err := readHistoryLines(path)
-	if err != nil {
-		return nil, warnings, err
-	}
-	return reconstructSnapshots(lines, since), warnings, nil
+	return readHistoryTimelineBounded(path, since)
 }
 
 // appendHistorySnapshot appends one complete line while the caller holds the

@@ -49,6 +49,34 @@ type cheaperModelView struct {
 	Difference string
 }
 
+// rootCostView is the rendered root/subagent breakdown for the dashboard.
+type rootCostView struct {
+	Summary  string
+	RootRows []rootCostRowView
+	HasAny   bool
+}
+
+// rootCostRowView is one flattened row of the root/subagent tree.
+type rootCostRowView struct {
+	ID         string
+	Title      string
+	Depth      int
+	DepthClass string // CSS class for indentation, computed in Go (no inline style)
+	Direct     string
+	Inclusive  string
+	IsRoot     bool
+}
+
+// anomalyView is one rendered spending anomaly.
+type anomalyView struct {
+	Date     string
+	Measured string
+	Expected string
+	Change   string
+	Top      string
+	Reason   string
+}
+
 // insightsPanel bundles every rendered insights block; HasAny reports whether
 // any block has content.
 type insightsPanel struct {
@@ -58,6 +86,8 @@ type insightsPanel struct {
 	HeavySessions []heavySessionView
 	CheaperModels []cheaperModelView
 	Simulation    *cheaperModelView
+	RootCosts     *rootCostView
+	Anomalies     []anomalyView
 	HasAny        bool
 }
 
@@ -91,11 +121,18 @@ func buildInsightsPanel(ins *Insights, costEnabled bool) *insightsPanel {
 	if ins.Forecast != nil {
 		f := ins.Forecast
 		if f.Status == "ok" {
+			note := fmt.Sprintf("MTD $%.2f · avg $%.2f/day over %d day(s)", f.MonthToDateUSD, f.AvgDailyUSD, f.EligibleDays)
+			if f.Quality != "" {
+				note += fmt.Sprintf(" · quality %s", f.Quality)
+			}
 			panel.ForecastRows = append(panel.ForecastRows, insightRow{
 				Label: "Projected month",
 				Value: fmt.Sprintf("$%.2f", f.ProjectedMonthUSD),
-				Note:  fmt.Sprintf("MTD $%.2f · avg $%.2f/day over %d day(s)", f.MonthToDateUSD, f.AvgDailyUSD, f.EligibleDays),
+				Note:  note,
 			})
+			if f.QualityReason != "" {
+				panel.ForecastRows = append(panel.ForecastRows, insightRow{Label: "Forecast quality", Value: f.Quality, Note: f.QualityReason})
+			}
 			if f.EstimatedTodayUSD > 0 {
 				panel.ForecastRows = append(panel.ForecastRows, insightRow{Label: "Estimated spend today", Value: fmt.Sprintf("$%.2f", f.EstimatedTodayUSD)})
 			}
@@ -140,12 +177,69 @@ func buildInsightsPanel(ins *Insights, costEnabled bool) *insightsPanel {
 		}
 	}
 
+	// Root/subagent cost breakdown (C5).
+	if ins.RootCosts != nil && ins.RootCosts.TotalUSD > 0 {
+		panel.RootCosts = buildRootCostView(ins.RootCosts)
+	}
+
+	// Spending anomalies (C4).
+	for _, a := range ins.Anomalies {
+		top := ""
+		if a.TopProject != "" || a.TopModel != "" {
+			top = a.TopProject
+			if a.TopModel != "" {
+				if top != "" {
+					top += " · "
+				}
+				top += a.TopModel
+			}
+		}
+		panel.Anomalies = append(panel.Anomalies, anomalyView{
+			Date:     a.Date,
+			Measured: fmt.Sprintf("$%.2f", a.MeasuredUSD),
+			Expected: fmt.Sprintf("$%.2f–$%.2f", a.ExpectedMedianUSD, a.ExpectedHighUSD),
+			Change:   fmt.Sprintf("+$%.2f", a.AbsoluteChangeUSD),
+			Top:      top,
+			Reason:   a.Reason,
+		})
+	}
+
 	panel.HasAny = len(panel.CacheRows) > 0 || panel.Comparison != nil || len(panel.ForecastRows) > 0 ||
-		len(panel.HeavySessions) > 0 || len(panel.CheaperModels) > 0 || panel.Simulation != nil
+		len(panel.HeavySessions) > 0 || len(panel.CheaperModels) > 0 || panel.Simulation != nil ||
+		panel.RootCosts != nil || len(panel.Anomalies) > 0
 	if !panel.HasAny {
 		return nil
 	}
 	return panel
+}
+
+// buildRootCostView flattens the root/subagent tree into display rows with a
+// summary line, for a native <details> tree in the template.
+func buildRootCostView(b *RootCostBreakdown) *rootCostView {
+	view := &rootCostView{Summary: b.rootCostSummaryLine(), HasAny: true}
+	var flatten func(nodes []RootCostNode, depth int)
+	flatten = func(nodes []RootCostNode, depth int) {
+		for _, n := range nodes {
+			depthClass := "depth-0"
+			if depth > 0 && depth <= 6 {
+				depthClass = fmt.Sprintf("depth-%d", depth)
+			} else if depth > 6 {
+				depthClass = "depth-6"
+			}
+			view.RootRows = append(view.RootRows, rootCostRowView{
+				ID:         n.ID,
+				Title:      n.Title,
+				Depth:      depth,
+				DepthClass: depthClass,
+				Direct:     fmt.Sprintf("$%.2f", n.DirectCostUSD),
+				Inclusive:  fmt.Sprintf("$%.2f", n.InclusiveCostUSD),
+				IsRoot:     depth == 0,
+			})
+			flatten(n.Children, depth+1)
+		}
+	}
+	flatten(b.Roots, 0)
+	return view
 }
 
 // buildComparisonView renders one window comparison, choosing the cost delta

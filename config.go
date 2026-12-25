@@ -38,6 +38,11 @@ func applyConfigFile(flags *flag.FlagSet, path string, stderr io.Writer) error {
 
 	var errs []string
 	for name, value := range cfg {
+		if name == "budgets" {
+			// Named budget rules (C1) are parsed separately by loadBudgetRules;
+			// they are not scalar flag defaults.
+			continue
+		}
 		if !defined[name] {
 			fmt.Fprintf(stderr, "warning: unknown config key %q in %s\n", name, path)
 			continue

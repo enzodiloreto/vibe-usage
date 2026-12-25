@@ -94,8 +94,16 @@ func BuildWindowComparison(snapshots []historySnapshot, historyStart time.Time, 
 	if len(snapshots) < 2 {
 		return nil
 	}
-	curStart, curEnd, curLabel, prevStart, prevEnd, prevLabel, note := comparisonWindows(kind, now)
 	events, _ := makeHistoryEvents(snapshots)
+	return buildWindowComparisonFromEvents(events, historyStart, prices, now, kind, costEnabled)
+}
+
+// buildWindowComparisonFromEvents computes the comparison from pre-filtered
+// events, so a project/model/session filter isolates the comparison to the same
+// population as the report (A1/A5). The events must already carry the report's
+// non-time filters; the comparison applies its own adjacent time windows.
+func buildWindowComparisonFromEvents(events []historyEvent, historyStart time.Time, prices PriceTable, now time.Time, kind CompareKind, costEnabled bool) *WindowComparison {
+	curStart, curEnd, curLabel, prevStart, prevEnd, prevLabel, note := comparisonWindows(kind, now)
 	curCost, curTok, curInput, curCached := windowTotals(events, prices, curStart, curEnd, costEnabled)
 	prevCost, prevTok, prevInput, prevCached := windowTotals(events, prices, prevStart, prevEnd, costEnabled)
 
@@ -371,14 +379,20 @@ func extendForecast(f *Forecast, days []dailySpend, now time.Time, budget float6
 		return
 	}
 	loc := now.Location()
-	todayMidnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	todayMidnight := localMidnightAt(now, loc)
 	var todayMeasured float64
 	for _, d := range days {
 		if d.day.Equal(todayMidnight) {
 			todayMeasured = d.cost
 		}
 	}
-	elapsed := now.Sub(todayMidnight).Hours() / 24.0
+	// Divide by the actual local day length so 23- and 25-hour DST days are
+	// handled correctly rather than assuming a fixed 24-hour day.
+	dayLength := localDayLength(now, loc).Hours()
+	if dayLength <= 0 {
+		dayLength = 24
+	}
+	elapsed := now.Sub(todayMidnight).Hours() / dayLength
 	if elapsed < 0 {
 		elapsed = 0
 	}
@@ -423,6 +437,11 @@ type InsightsOptions struct {
 	Budget        float64
 	CompareKind   CompareKind // empty disables the window comparison
 	SimulateModel string      // optional --simulate-model target
+	// Events are the report's non-time-filtered history events, used for the
+	// comparison so a project/model/session filter isolates it to the same
+	// population as the report. When nil, events are derived from Snapshots
+	// (unfiltered) for backward compatibility.
+	Events []historyEvent
 }
 
 // buildInsightsFull derives the complete insights for a report: the base
@@ -433,8 +452,16 @@ func buildInsightsFull(report Report, opts InsightsOptions) *Insights {
 	ins := buildInsights(report, opts.DailyCosts, opts.Now, opts.Prices, opts.PriceSource, opts.DataAge)
 
 	// Equivalent-window comparison and the cache hit-rate change it implies.
+	// Use the report's filtered events when provided so the comparison matches
+	// the report's population; otherwise fall back to the full timeline.
 	if opts.CompareKind != "" && len(opts.Snapshots) >= 2 {
-		if cmp := BuildWindowComparison(opts.Snapshots, opts.HistoryStart, opts.Prices, opts.Now, opts.CompareKind, report.CostEnabled); cmp != nil {
+		var cmp *WindowComparison
+		if opts.Events != nil {
+			cmp = buildWindowComparisonFromEvents(opts.Events, opts.HistoryStart, opts.Prices, opts.Now, opts.CompareKind, report.CostEnabled)
+		} else {
+			cmp = BuildWindowComparison(opts.Snapshots, opts.HistoryStart, opts.Prices, opts.Now, opts.CompareKind, report.CostEnabled)
+		}
+		if cmp != nil {
 			ins.Comparison = cmp
 			if cmp.CurrentCacheHitRate != nil && cmp.PreviousCacheHitRate != nil {
 				pp := PercentPointChange(*cmp.PreviousCacheHitRate, *cmp.CurrentCacheHitRate)
@@ -446,6 +473,23 @@ func buildInsightsFull(report Report, opts InsightsOptions) *Insights {
 
 	// Heavy-session detection over the selected total.
 	ins.HeavySessions = DetectHeavySessions(report)
+
+	// Root-agent vs subagent cost breakdown (C5). Computed from the report's
+	// filtered sessions so root-only, project, and time filters are respected.
+	if report.CostEnabled && len(report.Sessions) > 0 {
+		breakdown := buildRootCostBreakdown(report.Sessions)
+		if breakdown.TotalUSD > 0 {
+			ins.RootCosts = &breakdown
+		}
+	}
+
+	// Spending anomalies (C4): unusual daily spend versus a median/MAD baseline
+	// of previous eligible days, using the report's filtered events and daily
+	// coverage so filters isolate the analysis.
+	if report.CostEnabled && len(opts.DailyCosts) > 0 {
+		contributors := buildDayContributors(opts.Events, opts.Prices, opts.Now.Location())
+		ins.Anomalies = detectSpendingAnomalies(opts.DailyCosts, contributors, opts.Now)
+	}
 
 	// Cheaper-model what-ifs for the leading models.
 	if report.CostEnabled {

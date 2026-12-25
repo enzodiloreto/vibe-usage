@@ -150,7 +150,7 @@
       {{end}}
       <div class="toolbar">
         <span>Click a column header to sort &middot; click a session row for details</span>
-        <span>Export: <a href="{{.ExportURL "csv"}}">CSV</a> &middot; <a href="{{.ExportURL "json"}}">JSON</a></span>
+        <span><a href="/heatmap?{{.Query.Encode}}">Heatmap</a> &middot; Export: <a href="{{.ExportURL "csv"}}">CSV</a> &middot; <a href="{{.ExportURL "json"}}">JSON</a></span>
       </div>
       {{if .Trend}}
       <section class="trend-section" aria-label="Daily trend">
@@ -256,6 +256,44 @@
           <h3>What-if: all usage on {{.InsightsPanel.Simulation.To}}</h3>
           <p>{{.InsightsPanel.Simulation.From}} &rarr; {{.InsightsPanel.Simulation.To}}: {{.InsightsPanel.Simulation.Current}} &rarr; {{.InsightsPanel.Simulation.Simulated}} (difference {{.InsightsPanel.Simulation.Difference}})</p>
           <p class="meta">Estimate only; no settings changed.</p>
+        </div>
+        {{end}}
+        {{if .InsightsPanel.RootCosts}}
+        <div class="root-costs">
+          <h3>Root &amp; subagent costs</h3>
+          <p>{{.InsightsPanel.RootCosts.Summary}}</p>
+          {{if .InsightsPanel.RootCosts.RootRows}}
+          <details>
+            <summary>Session tree (direct vs inclusive)</summary>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th scope="col">Session</th><th scope="col" class="num">Direct</th><th scope="col" class="num">Inclusive</th></tr></thead>
+                <tbody>
+                  {{range .InsightsPanel.RootCosts.RootRows}}
+                  <tr>
+                    <td class="{{.DepthClass}}">{{if .IsRoot}}<strong>{{.ID}}</strong>{{else}}{{.ID}}{{end}}{{if .Title}} <span class="meta">{{.Title}}</span>{{end}}</td>
+                    <td class="num">{{.Direct}}</td>
+                    <td class="num">{{.Inclusive}}</td>
+                  </tr>
+                  {{end}}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          {{end}}
+          <p class="meta">Direct is a session's own cost; inclusive adds its descendants. Inherited models are estimates.</p>
+        </div>
+        {{end}}
+        {{if .InsightsPanel.Anomalies}}
+        <div class="anomalies">
+          <h3>Unusual daily spending</h3>
+          <ul>
+            {{range .InsightsPanel.Anomalies}}
+            <li><strong>{{.Date}}</strong>: {{.Measured}} (expected {{.Expected}}, {{.Change}}){{if .Top}} — mostly {{.Top}}{{end}}<br>
+              <span class="meta">{{.Reason}}</span></li>
+            {{end}}
+          </ul>
+          <p class="meta">Flagged when a day exceeds the median + 3×MAD of prior eligible days by a material amount; recording gaps are never flagged.</p>
         </div>
         {{end}}
       </section>

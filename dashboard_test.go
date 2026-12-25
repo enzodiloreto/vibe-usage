@@ -199,7 +199,7 @@ func TestDashboardBudgetAndRecorderBanners(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("within-budget status=%d body=%s", code, body)
 	}
-	for _, want := range []string{"Within budget", "recorded delta view", "$0.10 of the $0.50 budget; $0.40 remaining", "Recorder: external", "2 snapshots", "last snapshot", "read-only"} {
+	for _, want := range []string{"Within budget", "recorded usage in the selected period", "$0.10 of the $0.50 budget; $0.40 remaining", "Recorder: external", "2 snapshots", "last snapshot", "read-only"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("within-budget dashboard missing %q:\n%s", want, body)
 		}
